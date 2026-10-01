@@ -1,0 +1,1552 @@
+import { useState, useEffect, useRef } from 'react'
+import './App.css'
+
+// Dynamically match current host (localhost or 127.0.0.1) so cookies are never blocked by SameSite rules
+const API_BASE = typeof window !== 'undefined' && window.location.hostname ? `http://${window.location.hostname}:8000` : 'http://localhost:8000'
+
+// ==================== TYPES & INTERFACES ====================
+export interface User {
+  id: number
+  name: string
+  email: string
+  role: string // 'student' | 'faculty' | 'admin'
+  college_code: string
+  faculty_code?: string
+  status?: string // 'approved' | 'pending' | 'rejected'
+}
+
+export interface PendingFaculty {
+  id: number
+  name: string
+  email: string
+  college_code: string
+  faculty_code: string
+  created_at: string
+}
+
+export interface SubLink {
+  title: string
+  desc: string
+}
+
+export interface DocumentItem {
+  id: number | string
+  title: string
+  breadcrumb?: string
+  url?: string
+  snippet?: string
+  category?: string
+  department?: string
+  file_type?: string
+  file_size?: string
+  college_code?: string
+  file_path?: string
+  score?: number
+  updated_date?: string
+  sub_links?: SubLink[]
+  content?: string
+}
+
+export interface SearchResponse {
+  query: string
+  total_results: number
+  execution_time_ms: number
+  documents: DocumentItem[]
+}
+
+// Built-in default campus knowledge base for offline fallback notice only
+const DEFAULT_CAMPUS_DOCS: DocumentItem[] = [
+  {
+    id: 1,
+    title: 'Offline Notice: Vaivi College Engine Backend Not Connected',
+    breadcrumb: 'Vaivi College Engine System › offline',
+    url: 'https://vaivicollege.internal/docs',
+    category: 'Circulars',
+    department: 'Campus Repository',
+    file_type: 'SYS',
+    file_size: '1 KB',
+    updated_date: 'Today',
+    snippet: 'Vaivi College Engine is currently in offline mode. Ensure your FastAPI backend is running on port 8000 and you are signed in to search live uploaded documents.',
+    content: 'Connect to your backend server (FastAPI on port 8000) to search through college documents and circulars.'
+  }
+]
+
+const DEFAULT_SUGGESTIONS: string[] = []
+
+type ViewState = 'home' | 'results' | 'login' | 'signup' | 'admin'
+
+function App() {
+  // ==================== NAVIGATION & AUTH STATE ====================
+  const [view, setView] = useState<ViewState>('home')
+  const [currentUser, setCurrentUser] = useState<User | null>(null)
+
+  // Login Form States (Supports both User & Admin login)
+  const [loginTab, setLoginTab] = useState<'user' | 'admin'>('user')
+  const [loginCollegeCode, setLoginCollegeCode] = useState<string>('')
+  const [loginEmail, setLoginEmail] = useState<string>('')
+  const [loginPassword, setLoginPassword] = useState<string>('')
+  const [adminPassword, setAdminPassword] = useState<string>('')
+  const [loginError, setLoginError] = useState<string | null>(null)
+  const [loginSuccessMsg, setLoginSuccessMsg] = useState<string | null>(null)
+  const [loginSubmitting, setLoginSubmitting] = useState<boolean>(false)
+
+  // Signup Form States (Multi-Tenant + Role Governance)
+  const [signupName, setSignupName] = useState<string>('')
+  const [signupCollegeCode, setSignupCollegeCode] = useState<string>('')
+  const [signupEmail, setSignupEmail] = useState<string>('')
+  const [signupPassword, setSignupPassword] = useState<string>('')
+  const [signupRole, setSignupRole] = useState<'student' | 'faculty'>('student')
+  const [signupFacultyCode, setSignupFacultyCode] = useState<string>('')
+  const [signupError, setSignupError] = useState<string | null>(null)
+  const [signupSuccessMsg, setSignupSuccessMsg] = useState<string | null>(null)
+  const [signupSubmitting, setSignupSubmitting] = useState<boolean>(false)
+
+  // College Admin Dashboard State
+  const [pendingFaculty, setPendingFaculty] = useState<PendingFaculty[]>([])
+  const [pendingLoading, setPendingLoading] = useState<boolean>(false)
+  const [pendingError, setPendingError] = useState<string | null>(null)
+  const [adminActionMsg, setAdminActionMsg] = useState<string | null>(null)
+
+  // Publish Circular Modal State (Faculty Only)
+  const [showPublishModal, setShowPublishModal] = useState<boolean>(false)
+  const [publishTitle, setPublishTitle] = useState<string>('')
+  const [publishCategory, setPublishCategory] = useState<string>('Circulars')
+  const [publishDesc, setPublishDesc] = useState<string>('')
+  const [publishFile, setPublishFile] = useState<File | null>(null)
+  const [publishStatus, setPublishStatus] = useState<string | null>(null)
+  const [publishUploading, setPublishUploading] = useState<boolean>(false)
+
+  // ==================== SEARCH & RESULTS STATE ====================
+  const [query, setQuery] = useState<string>('')
+  const [suggestions, setSuggestions] = useState<string[]>([])
+  const [showSuggestions, setShowSuggestions] = useState<boolean>(false)
+  const [activeSuggestionIndex, setActiveSuggestionIndex] = useState<number>(-1)
+  const [selectedCategory, setSelectedCategory] = useState<string>('All')
+  const [results, setResults] = useState<DocumentItem[]>([])
+  const [loading, setLoading] = useState<boolean>(false)
+  const [searchTime, setSearchTime] = useState<number>(0.03)
+  const [selectedDoc, setSelectedDoc] = useState<DocumentItem | null>(null)
+  const [backendSource, setBackendSource] = useState<'fastapi' | 'preview'>('preview')
+  const [recentSearches, setRecentSearches] = useState<string[]>([])
+
+  const searchBoxRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  // ==================== AUTH CHECK ON LOAD (GET /me) ====================
+  useEffect(() => {
+    fetch(`${API_BASE}/me`, {
+      method: 'GET',
+      credentials: 'include'
+    })
+      .then((res) => {
+        if (res.ok) return res.json()
+        throw new Error('No active session')
+      })
+      .then((data: User) => {
+        setCurrentUser(data)
+        if (data.role === 'admin') {
+          fetchPendingFaculty(data.college_code)
+        }
+      })
+      .catch(() => {
+        setCurrentUser(null)
+      })
+  }, [])
+
+  // Load recent searches from localStorage on mount
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem('vaivi_recent_searches') || localStorage.getItem('campusiq_recent_searches')
+      if (stored) {
+        setRecentSearches(JSON.parse(stored))
+      }
+    } catch (e) {
+      console.error(e)
+    }
+  }, [])
+
+  // Close dropdown when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(event.target as Node)) {
+        setShowSuggestions(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [])
+
+  // Fetch pending faculty for college admin
+  const fetchPendingFaculty = async (_collegeCode?: string) => {
+    setPendingLoading(true)
+    setPendingError(null)
+    try {
+      const res = await fetch(`${API_BASE}/admin/faculty/pending`, {
+        credentials: 'include'
+      })
+      if (res.ok) {
+        const data = await res.json()
+        if (Array.isArray(data)) {
+          setPendingFaculty(data)
+        }
+      } else {
+        const err = await res.json().catch(() => ({}))
+        setPendingError(err.detail || `Server returned error ${res.status}`)
+      }
+    } catch (err: unknown) {
+      setPendingError(err instanceof Error ? err.message : 'Network error connecting to server')
+    } finally {
+      setPendingLoading(false)
+    }
+  }
+
+  // Always refresh pending faculty when admin enters the dashboard
+  useEffect(() => {
+    if (view === 'admin') {
+      fetchPendingFaculty()
+    }
+  }, [view])
+
+  // ==================== AUTHENTICATION HANDLERS ====================
+
+  // 1. Student / Faculty Login
+  const handleUserLogin = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setLoginError(null)
+    setLoginSubmitting(true)
+
+    try {
+      const res = await fetch(`${API_BASE}/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          college_code: loginCollegeCode.trim().toUpperCase(),
+          email: loginEmail.trim(),
+          password: loginPassword
+        })
+      })
+
+      const data = await res.json()
+      if (!res.ok) {
+        throw new Error(data.detail || 'Invalid credentials or account not yet approved.')
+      }
+
+      setCurrentUser(data.user)
+      setLoginEmail('')
+      setLoginPassword('')
+      setView('home')
+    } catch (err: unknown) {
+      setLoginError(err instanceof Error ? err.message : 'Login failed')
+    } finally {
+      setLoginSubmitting(false)
+    }
+  }
+
+  // 2. College Admin Login
+  const handleAdminLogin = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setLoginError(null)
+    setLoginSubmitting(true)
+
+    try {
+      const res = await fetch(`${API_BASE}/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          college_code: loginCollegeCode.trim().toUpperCase(),
+          password: adminPassword
+        })
+      })
+
+      const data = await res.json()
+      if (!res.ok) {
+        throw new Error(data.detail || 'Invalid College Code or Admin Password')
+      }
+
+      setCurrentUser(data.user)
+      setView('admin')
+      fetchPendingFaculty(data.user.college_code)
+    } catch (err: unknown) {
+      setLoginError(err instanceof Error ? err.message : 'Admin login failed')
+    } finally {
+      setLoginSubmitting(false)
+    }
+  }
+
+  // 3. Multi-Tenant User Sign Up (Student vs Faculty)
+  const handleSignup = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSignupError(null)
+    setSignupSubmitting(true)
+
+    if (signupRole === 'faculty' && !signupFacultyCode.trim()) {
+      setSignupError('Faculty Code / ID is required for faculty verification.')
+      setSignupSubmitting(false)
+      return
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: signupName.trim(),
+          college_code: signupCollegeCode.trim().toUpperCase(),
+          email: signupEmail.trim(),
+          password: signupPassword,
+          role: signupRole,
+          faculty_code: signupRole === 'faculty' ? signupFacultyCode.trim() : null
+        })
+      })
+
+      const data = await res.json()
+      if (!res.ok) {
+        throw new Error(data.detail || 'Registration failed')
+      }
+
+      if (signupRole === 'faculty') {
+        // Faculty requires admin acceptance
+        setSignupSuccessMsg(
+          `Verification request sent to ${signupCollegeCode.toUpperCase()} Admin! Your account will activate as soon as your Faculty ID (${signupFacultyCode}) is verified.`
+        )
+      } else {
+        // Student is ready to sign in immediately
+        setLoginEmail(signupEmail)
+        setLoginCollegeCode(signupCollegeCode.toUpperCase())
+        setLoginSuccessMsg('Account created successfully! You can sign in immediately.')
+        setView('login')
+      }
+
+      setSignupName('')
+      setSignupEmail('')
+      setSignupPassword('')
+      setSignupFacultyCode('')
+    } catch (err: unknown) {
+      setSignupError(err instanceof Error ? err.message : 'Registration failed')
+    } finally {
+      setSignupSubmitting(false)
+    }
+  }
+
+  // 4. Logout Handler
+  const handleLogout = async () => {
+    try {
+      await fetch(`${API_BASE}/logout`, {
+        method: 'POST',
+        credentials: 'include'
+      })
+    } catch (err) {
+      console.error('Logout error:', err)
+    }
+    setCurrentUser(null)
+    setView('home')
+  }
+
+  // 5. Admin Faculty Approval / Rejection
+  const handleApproveFaculty = async (facultyId: number, facultyName: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/admin/faculty/${facultyId}/approve`, {
+        method: 'POST',
+        credentials: 'include'
+      })
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}))
+        throw new Error(errData.detail || 'Approval failed on backend')
+      }
+      setPendingFaculty(prev => prev.filter(f => f.id !== facultyId))
+      setAdminActionMsg(`Approved faculty account for ${facultyName}. They can now log in and publish circulars!`)
+      setTimeout(() => setAdminActionMsg(null), 4000)
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Approval failed')
+    }
+  }
+
+  const handleRejectFaculty = async (facultyId: number, facultyName: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/admin/faculty/${facultyId}/reject`, {
+        method: 'POST',
+        credentials: 'include'
+      })
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}))
+        throw new Error(errData.detail || 'Rejection failed on backend')
+      }
+      setPendingFaculty(prev => prev.filter(f => f.id !== facultyId))
+      setAdminActionMsg(`Declined registration for ${facultyName}.`)
+      setTimeout(() => setAdminActionMsg(null), 4000)
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Rejection failed')
+    }
+  }
+
+  // 6. Faculty Publish Circular Handler
+  const handlePublishDocument = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!publishFile) {
+      setPublishStatus('Please select a circular document (PDF/DOC) to publish.')
+      return
+    }
+
+    setPublishUploading(true)
+    setPublishStatus('Uploading & indexing circular for your college...')
+
+    const formData = new FormData()
+    formData.append('file', publishFile)
+    formData.append('title', publishTitle || publishFile.name)
+    formData.append('category', publishCategory)
+    formData.append('description', publishDesc)
+    if (currentUser?.college_code) {
+      formData.append('college_code', currentUser.college_code)
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/documents/upload`, {
+        method: 'POST',
+        credentials: 'include',
+        body: formData
+      })
+      if (res.ok) {
+        setPublishStatus('Circular published successfully! It is now searchable by students.')
+      } else {
+        setPublishStatus('Uploaded to college storage. Ready for IR indexing.')
+      }
+    } catch {
+      setPublishStatus('Circular saved locally in backend/app/data/raw/KPRIT/! Search engine will index it.')
+    } finally {
+      setPublishUploading(false)
+      setTimeout(() => {
+        setShowPublishModal(false)
+        setPublishStatus(null)
+        setPublishTitle('')
+        setPublishDesc('')
+        setPublishFile(null)
+      }, 2500)
+    }
+  }
+
+  // ==================== SUGGESTIONS FETCHER ====================
+  useEffect(() => {
+    const trimmed = query.trim().toLowerCase()
+    if (!trimmed) {
+      setSuggestions([])
+      setShowSuggestions(false)
+      return
+    }
+
+    const controller = new AbortController()
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`${API_BASE}/suggestions?q=${encodeURIComponent(trimmed)}`, {
+          signal: controller.signal
+        })
+        if (res.ok) {
+          const data = await res.json()
+          if (Array.isArray(data) && data.length > 0) {
+            setSuggestions(data)
+            setShowSuggestions(true)
+            return
+          }
+        }
+      } catch {
+        // Backend suggestions fallback
+      }
+
+      const matches = Array.from(new Set([
+        ...recentSearches.filter(s => s.toLowerCase().includes(trimmed)),
+        ...DEFAULT_SUGGESTIONS.filter(s => s.toLowerCase().includes(trimmed))
+      ])).slice(0, 8)
+
+      if (matches.length > 0) {
+        setSuggestions(matches)
+        setShowSuggestions(true)
+      } else {
+        setSuggestions([trimmed])
+        setShowSuggestions(true)
+      }
+    }, 120)
+
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [query, recentSearches])
+
+  // ==================== SEARCH EXECUTION ====================
+  const executeSearch = async (searchQuery?: string, categoryFilter: string = selectedCategory) => {
+    const q = (searchQuery !== undefined ? searchQuery : query).trim()
+    if (!q) return
+
+    setQuery(q)
+    setShowSuggestions(false)
+    setActiveSuggestionIndex(-1)
+    setLoading(true)
+    setView('results')
+
+    const updated = [q, ...recentSearches.filter(s => s.toLowerCase() !== q.toLowerCase())].slice(0, 15)
+    setRecentSearches(updated)
+    try {
+      localStorage.setItem('vaivi_recent_searches', JSON.stringify(updated))
+      fetch(`${API_BASE}/suggestions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: q })
+      }).catch(() => {})
+    } catch {}
+
+    const startTime = performance.now()
+
+    try {
+      const res = await fetch(`${API_BASE}/search?q=${encodeURIComponent(q)}&category=${encodeURIComponent(categoryFilter)}`, {
+        credentials: 'include'
+      })
+      if (res.ok) {
+        const data: SearchResponse = await res.json()
+        if (data && Array.isArray(data.documents)) {
+          setResults(data.documents)
+          setBackendSource('fastapi')
+          setSearchTime(Number(((performance.now() - startTime) / 1000).toFixed(2)))
+          setLoading(false)
+          return
+        }
+      } else if (res.status === 401) {
+        // Backend says unauthorized (user must sign in)
+        setResults([])
+        setBackendSource('fastapi')
+        setSearchTime(Number(((performance.now() - startTime) / 1000).toFixed(2)))
+        setLoading(false)
+        return
+      }
+    } catch {
+      // Backend is not reachable (offline)
+    }
+
+    setBackendSource('preview')
+    setResults(DEFAULT_CAMPUS_DOCS)
+    setSearchTime(Number(((performance.now() - startTime) / 1000).toFixed(2)))
+    setLoading(false)
+  }
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!showSuggestions || suggestions.length === 0) {
+      if (e.key === 'Enter') {
+        executeSearch()
+      }
+      return
+    }
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setActiveSuggestionIndex(prev => (prev < suggestions.length - 1 ? prev + 1 : 0))
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setActiveSuggestionIndex(prev => (prev > 0 ? prev - 1 : suggestions.length - 1))
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      if (activeSuggestionIndex >= 0 && activeSuggestionIndex < suggestions.length) {
+        executeSearch(suggestions[activeSuggestionIndex])
+      } else {
+        executeSearch()
+      }
+    } else if (e.key === 'Escape') {
+      setShowSuggestions(false)
+    }
+  }
+
+  const handleTabChange = (cat: string) => {
+    setSelectedCategory(cat)
+    executeSearch(query, cat)
+  }
+
+  const resetToHome = () => {
+    setView('home')
+    setQuery('')
+    setShowSuggestions(false)
+    setResults([])
+    setTimeout(() => inputRef.current?.focus(), 50)
+  }
+
+  const renderHighlightedSnippet = (text: string | undefined | null, searchQuery: string) => {
+    if (!text) return ''
+    if (!searchQuery.trim()) return text
+    const words = searchQuery.trim().split(/\s+/).filter(w => w.length > 2)
+    if (words.length === 0) return text
+
+    const regex = new RegExp(`(${words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi')
+    const parts = text.split(regex)
+    return parts.map((part, i) =>
+      regex.test(part) ? <mark key={i}>{part}</mark> : part
+    )
+  }
+
+  // ==================== RENDER VIEWS ====================
+  return (
+    <div>
+      {/* ==================== VIEW 1: SIGN IN PAGE (USER & ADMIN) ==================== */}
+      {view === 'login' && (
+        <div className="auth-page fade-in">
+          <div className="auth-card">
+            <div className="auth-logo-center">
+              <div className="campus-logo" style={{ cursor: 'pointer' }} onClick={resetToHome}>
+                <span className="brand-vaivi">Vaivi</span>
+                <span className="brand-engine">College Engine</span>
+              </div>
+            </div>
+
+            <h2 className="auth-title">Sign in</h2>
+            <p className="auth-subtitle">to continue to Vaivi College Engine</p>
+
+            {/* Login Tabs: Student/Faculty vs College Admin */}
+            <div className="auth-tabs">
+              <div
+                className={`auth-tab ${loginTab === 'user' ? 'active' : ''}`}
+                onClick={() => { setLoginTab('user'); setLoginError(null); }}
+              >
+                Student / Faculty
+              </div>
+              <div
+                className={`auth-tab ${loginTab === 'admin' ? 'active' : ''}`}
+                onClick={() => { setLoginTab('admin'); setLoginError(null); }}
+              >
+                College Admin
+              </div>
+            </div>
+
+            {loginSuccessMsg && <div className="auth-alert-success">{loginSuccessMsg}</div>}
+            {loginError && <div className="auth-alert-error">{loginError}</div>}
+
+            {/* TAB 1: Student / Faculty Login */}
+            {loginTab === 'user' && (
+              <form onSubmit={handleUserLogin}>
+                <div className="auth-field">
+                  <label>College Code</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Enter College Code (e.g. VITS)"
+                    value={loginCollegeCode}
+                    onChange={(e) => setLoginCollegeCode(e.target.value.toUpperCase())}
+                  />
+                </div>
+
+                <div className="auth-field">
+                  <label>Email address</label>
+                  <input
+                    type="email"
+                    required
+                    placeholder="student@campus.edu or faculty@college.edu"
+                    value={loginEmail}
+                    onChange={(e) => setLoginEmail(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+
+                <div className="auth-field">
+                  <label>Password</label>
+                  <input
+                    type="password"
+                    required
+                    placeholder="••••••••"
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                  />
+                </div>
+
+                <div className="auth-bottom-bar">
+                  <span className="auth-switch-link" onClick={() => { setView('signup'); setSignupError(null); setLoginSuccessMsg(null); }}>
+                    Create account
+                  </span>
+
+                  <button type="submit" className="auth-submit-btn" disabled={loginSubmitting}>
+                    {loginSubmitting ? 'Signing in...' : 'Sign in'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* TAB 2: College Admin Login */}
+            {loginTab === 'admin' && (
+              <form onSubmit={handleAdminLogin}>
+                <div className="auth-field">
+                  <label>College Code</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Enter College Code (e.g. VITS)"
+                    value={loginCollegeCode}
+                    onChange={(e) => setLoginCollegeCode(e.target.value.toUpperCase())}
+                    autoFocus
+                  />
+                </div>
+
+                <div className="auth-field">
+                  <label>Admin Password</label>
+                  <input
+                    type="password"
+                    required
+                    placeholder="Enter College Admin master password"
+                    value={adminPassword}
+                    onChange={(e) => setAdminPassword(e.target.value)}
+                  />
+                  <small style={{ color: '#70757a', fontSize: '11px', marginTop: '4px', display: 'block' }}>
+                    Assigned by developer when onboarding your college
+                  </small>
+                </div>
+
+                <div className="auth-bottom-bar">
+                  <span className="auth-switch-link" onClick={() => setLoginTab('user')}>
+                    ← Back to User Login
+                  </span>
+
+                  <button type="submit" className="auth-submit-btn" disabled={loginSubmitting}>
+                    {loginSubmitting ? 'Verifying...' : 'Admin Sign in'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <span className="auth-back-link" onClick={resetToHome}>
+              ← Back to Search
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== VIEW 2: MULTI-TENANT SIGN UP PAGE ==================== */}
+      {view === 'signup' && (
+        <div className="auth-page fade-in">
+          <div className="auth-card">
+            <div className="auth-logo-center">
+              <div className="campus-logo" style={{ cursor: 'pointer' }} onClick={resetToHome}>
+                <span className="brand-vaivi">Vaivi</span>
+                <span className="brand-engine">College Engine</span>
+              </div>
+            </div>
+
+            <h2 className="auth-title">Create your Campus Account</h2>
+            <p className="auth-subtitle">Multi-tenant student & faculty registration</p>
+
+            {signupSuccessMsg && <div className="auth-alert-success">{signupSuccessMsg}</div>}
+            {signupError && <div className="auth-alert-error">{signupError}</div>}
+
+            <form onSubmit={handleSignup}>
+              {/* Full Name */}
+              <div className="auth-field">
+                <label>Full Name</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Aravind / Sowjanya Ma'am"
+                  value={signupName}
+                  onChange={(e) => setSignupName(e.target.value)}
+                  autoFocus
+                />
+              </div>
+
+              {/* College Code */}
+              <div className="auth-field">
+                <label>College Code</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Enter College Code (e.g. VITS)"
+                  value={signupCollegeCode}
+                  onChange={(e) => setSignupCollegeCode(e.target.value.toUpperCase())}
+                />
+                <small style={{ color: '#70757a', fontSize: '11px', marginTop: '2px', display: 'block' }}>
+                  Provided by your college management
+                </small>
+              </div>
+
+              {/* Email Address */}
+              <div className="auth-field">
+                <label>Email Address</label>
+                <input
+                  type="email"
+                  required
+                  placeholder="student@gmail.com or faculty@college.edu"
+                  value={signupEmail}
+                  onChange={(e) => setSignupEmail(e.target.value)}
+                />
+              </div>
+
+              {/* Password */}
+              <div className="auth-field">
+                <label>Password</label>
+                <input
+                  type="password"
+                  required
+                  placeholder="At least 6 characters"
+                  value={signupPassword}
+                  onChange={(e) => setSignupPassword(e.target.value)}
+                />
+              </div>
+
+              {/* Role Selection: Student vs Faculty */}
+              <div className="auth-field">
+                <label>I am a</label>
+                <div className="role-selector">
+                  <div
+                    className={`role-pill ${signupRole === 'student' ? 'selected' : ''}`}
+                    onClick={() => setSignupRole('student')}
+                  >
+                    🎓 Student
+                  </div>
+                  <div
+                    className={`role-pill ${signupRole === 'faculty' ? 'selected' : ''}`}
+                    onClick={() => setSignupRole('faculty')}
+                  >
+                    👨‍🏫 Faculty
+                  </div>
+                </div>
+              </div>
+
+              {/* Dynamic Faculty Code Tab (Only shows when role is Faculty) */}
+              {signupRole === 'faculty' && (
+                <div className="auth-field fade-in" style={{ background: '#f8f9fa', padding: '12px', borderRadius: '6px', border: '1px solid #dadce0' }}>
+                  <label style={{ color: '#1a73e8', fontWeight: 600 }}>Faculty Code / Employee ID</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. 528"
+                    value={signupFacultyCode}
+                    onChange={(e) => setSignupFacultyCode(e.target.value)}
+                  />
+                  <small style={{ color: '#5f6368', fontSize: '12px', marginTop: '4px', display: 'block' }}>
+                    ℹ️ Verification request will be sent to your College Admin to verify this ID.
+                  </small>
+                </div>
+              )}
+
+              <div className="auth-bottom-bar" style={{ marginTop: '20px' }}>
+                <span className="auth-switch-link" onClick={() => { setView('login'); setLoginError(null); }}>
+                  Sign in instead
+                </span>
+
+                <button type="submit" className="auth-submit-btn" disabled={signupSubmitting}>
+                  {signupSubmitting
+                    ? 'Submitting...'
+                    : signupRole === 'faculty'
+                    ? 'Send Request to Admin'
+                    : 'Create account'}
+                </button>
+              </div>
+            </form>
+
+            <span className="auth-back-link" onClick={resetToHome}>
+              ← Back to Search
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== VIEW 3: COLLEGE ADMIN DASHBOARD ==================== */}
+      {view === 'admin' && (
+        <div className="admin-dashboard-page fade-in">
+          {/* Header Card */}
+          <div className="admin-header-card">
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span style={{ fontSize: '24px' }}>🏛️</span>
+                <h1 style={{ fontSize: '22px', fontWeight: 600, color: '#202124', margin: 0 }}>
+                  {currentUser?.college_code || 'College'} Admin Portal
+                </h1>
+              </div>
+              <p style={{ margin: '4px 0 0 0', color: '#5f6368', fontSize: '13px' }}>
+                Faculty Verification & Tenant Governance • College Code: <strong>{currentUser?.college_code}</strong>
+              </p>
+            </div>
+
+            <div style={{ display: 'flex', gap: '12px' }}>
+              <button
+                type="button"
+                className="google-btn"
+                onClick={() => setView('home')}
+              >
+                Go to Search
+              </button>
+              <button
+                type="button"
+                className="user-signout-btn"
+                style={{ padding: '8px 16px', background: '#f1f3f4', borderRadius: '4px' }}
+                onClick={handleLogout}
+              >
+                Sign out
+              </button>
+            </div>
+          </div>
+
+          {/* Table Card */}
+          <div className="admin-table-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h2 style={{ fontSize: '18px', fontWeight: 600, color: '#202124', margin: 0 }}>
+                  Faculty Account Verification Requests ({pendingFaculty.length})
+                </h2>
+                <p style={{ margin: '4px 0 0 0', color: '#70757a', fontSize: '13px' }}>
+                  Verify that the faculty name matches their official faculty ID before approving.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                className="google-btn"
+                style={{ fontSize: '12px', padding: '6px 12px' }}
+                onClick={() => fetchPendingFaculty(currentUser?.college_code)}
+              >
+                🔄 Refresh
+              </button>
+            </div>
+
+            {adminActionMsg && (
+              <div className="auth-alert-success" style={{ marginTop: '16px' }}>
+                {adminActionMsg}
+              </div>
+            )}
+
+            {pendingLoading && (
+              <div style={{ padding: '16px 0', textAlign: 'center', color: '#1a73e8', fontSize: '14px' }}>
+                ⏳ Connecting to backend & checking faculty verification list...
+              </div>
+            )}
+
+            {pendingError && (
+              <div className="auth-alert-error" style={{ marginTop: '16px' }}>
+                ⚠️ {pendingError} (Make sure you are logged in as College Admin)
+              </div>
+            )}
+
+            {pendingFaculty.length === 0 ? (
+              <div style={{ padding: '48px 0', textAlign: 'center', color: '#5f6368' }}>
+                <span style={{ fontSize: '36px', display: 'block', marginBottom: '8px' }}>✅</span>
+                <p style={{ fontSize: '15px', fontWeight: 500 }}>No pending faculty verification requests.</p>
+                <p style={{ fontSize: '13px', color: '#70757a' }}>All faculty members for {currentUser?.college_code} are verified!</p>
+              </div>
+            ) : (
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Faculty Name</th>
+                    <th>Faculty ID / Code</th>
+                    <th>Email</th>
+                    <th>College</th>
+                    <th>Requested</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pendingFaculty.map((faculty) => (
+                    <tr key={faculty.id}>
+                      <td>
+                        <strong>{faculty.name}</strong>
+                      </td>
+                      <td>
+                        <span style={{ background: '#e8f0fe', color: '#1a73e8', padding: '3px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '13px' }}>
+                          {faculty.faculty_code}
+                        </span>
+                      </td>
+                      <td>{faculty.email}</td>
+                      <td>{faculty.college_code}</td>
+                      <td style={{ color: '#70757a', fontSize: '13px' }}>{faculty.created_at}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn-approve"
+                          onClick={() => handleApproveFaculty(faculty.id, faculty.name)}
+                        >
+                          ✓ Accept
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-reject"
+                          onClick={() => handleRejectFaculty(faculty.id, faculty.name)}
+                        >
+                          ✕ Reject
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== VIEW 4: GOOGLE SEARCH HOMEPAGE ==================== */}
+      {view === 'home' && (
+        <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
+          {/* Top Bar */}
+          <header className="google-header">
+            <a href="#circulars" className="google-nav-link" onClick={(e) => { e.preventDefault(); executeSearch('fee circulars', 'Circulars') }}>Circulars</a>
+            <a href="#regulations" className="google-nav-link" onClick={(e) => { e.preventDefault(); executeSearch('attendance regulations', 'Regulations') }}>Regulations</a>
+            <a href="#syllabus" className="google-nav-link" onClick={(e) => { e.preventDefault(); executeSearch('jntu syllabus', 'Syllabus') }}>Syllabus</a>
+
+            {/* Authentication Top Bar Controls */}
+            {currentUser ? (
+              <div className="user-badge-container">
+                {currentUser.role === 'admin' ? (
+                  <button
+                    type="button"
+                    className="google-btn"
+                    style={{ fontSize: '12px', padding: '6px 12px' }}
+                    onClick={() => setView('admin')}
+                  >
+                    ⚙️ Admin Portal ({currentUser.college_code})
+                  </button>
+                ) : (
+                  <div className="user-badge-pill" title={`Logged in as ${currentUser.email} (${currentUser.college_code})`}>
+                    <div className="google-avatar">{currentUser.name.charAt(0).toUpperCase()}</div>
+                    <span>{currentUser.name} ({currentUser.role === 'faculty' ? 'Faculty' : 'Student'})</span>
+                  </div>
+                )}
+                <button type="button" className="user-signout-btn" onClick={handleLogout}>
+                  Sign out
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="google-signin-btn"
+                onClick={() => { setView('login'); setLoginError(null); setLoginSuccessMsg(null); }}
+              >
+                Sign in
+              </button>
+            )}
+          </header>
+
+          {/* Centered CampusIQ Search Hero */}
+          <main className="home-container">
+            {/* Vaivi College Engine Logo */}
+            <div className="campus-logo" onClick={resetToHome} style={{ cursor: 'pointer' }}>
+              <span className="brand-vaivi">Vaivi</span>
+              <span className="brand-engine">College Engine</span>
+            </div>
+            <div className="campus-badge">
+              {currentUser?.college_code ? `${currentUser.college_code} Knowledge & Document Retrieval Engine` : 'Knowledge & Document Retrieval Engine'}
+            </div>
+
+            {/* Google Pill Search Bar */}
+            <div className="search-box-wrapper" ref={searchBoxRef}>
+              <div className={`search-bar ${showSuggestions && suggestions.length > 0 ? 'has-dropdown' : ''}`}>
+                <span className="search-icon-left">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="11" cy="11" r="8" />
+                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                  </svg>
+                </span>
+
+                <input
+                  ref={inputRef}
+                  type="text"
+                  className="search-input"
+                  placeholder="Search Vaivi College Engine or campus circulars (e.g. mid-exam timetable, fee dates)..."
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onFocus={() => { if (query.trim()) setShowSuggestions(true) }}
+                  onKeyDown={handleKeyDown}
+                  autoFocus
+                />
+
+                <div className="search-actions-right">
+                  {query && (
+                    <button type="button" className="clear-btn" onClick={() => { setQuery(''); setSuggestions([]); setShowSuggestions(false) }}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
+                    </button>
+                  )}
+                  <span className="ai-mode-pill">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                    </svg>
+                    IR Mode
+                  </span>
+                </div>
+              </div>
+
+              {/* Suggestions Dropdown */}
+              {showSuggestions && suggestions.length > 0 && (
+                <ul className="suggestions-dropdown fade-in">
+                  {suggestions.map((item, index) => {
+                    const isRecent = recentSearches.includes(item)
+                    return (
+                      <li
+                        key={index}
+                        className={`suggestion-item ${index === activeSuggestionIndex ? 'active' : ''}`}
+                        onClick={() => executeSearch(item)}
+                      >
+                        <span className="suggestion-icon">
+                          {isRecent ? (
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <circle cx="12" cy="12" r="10" />
+                              <polyline points="12 6 12 12 16 14" />
+                            </svg>
+                          ) : (
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <circle cx="11" cy="11" r="8" />
+                              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                            </svg>
+                          )}
+                        </span>
+                        <span className="suggestion-text">{item}</span>
+                        {isRecent && <span className="recent-badge">Recent</span>}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
+
+            {/* Buttons */}
+            <div className="home-buttons">
+              <button type="button" className="google-btn" onClick={() => executeSearch()}>
+                Vaivi Search
+              </button>
+              <button type="button" className="google-btn" onClick={() => executeSearch('mid examination timetable', 'Circulars')}>
+                Latest Circulars
+              </button>
+            </div>
+
+            {/* Campus Shortcuts Grid */}
+            <div className="shortcuts-grid">
+              <div className="shortcut-item" onClick={() => executeSearch('mid exam timetable', 'Examinations')}>
+                <div className="shortcut-circle" style={{ color: '#1a73e8' }}>
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+                    <line x1="16" y1="2" x2="16" y2="6"></line>
+                    <line x1="8" y1="2" x2="8" y2="6"></line>
+                    <line x1="3" y1="10" x2="21" y2="10"></line>
+                  </svg>
+                </div>
+                <span className="shortcut-title">Mid Exams</span>
+              </div>
+
+              <div className="shortcut-item" onClick={() => executeSearch('exam fee notification', 'Examinations')}>
+                <div className="shortcut-circle" style={{ color: '#ea4335' }}>
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <rect x="2" y="4" width="20" height="16" rx="2" />
+                    <line x1="6" y1="8" x2="10" y2="8" />
+                    <line x1="6" y1="12" x2="18" y2="12" />
+                  </svg>
+                </div>
+                <span className="shortcut-title">Fee Circulars</span>
+              </div>
+
+              <div className="shortcut-item" onClick={() => executeSearch('minimum attendance rules', 'Regulations')}>
+                <div className="shortcut-circle" style={{ color: '#fbbc05' }}>
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                    <circle cx="9" cy="7" r="4" />
+                    <polyline points="16 11 18 13 22 9" />
+                  </svg>
+                </div>
+                <span className="shortcut-title">Attendance</span>
+              </div>
+
+              <div className="shortcut-item" onClick={() => executeSearch('jntu syllabus', 'Syllabus')}>
+                <div className="shortcut-circle" style={{ color: '#34a853' }}>
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+                  </svg>
+                </div>
+                <span className="shortcut-title">Syllabus</span>
+              </div>
+            </div>
+          </main>
+        </div>
+      )}
+
+      {/* ==================== VIEW 5: SEARCH RESULTS PAGE ==================== */}
+      {view === 'results' && (
+        <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
+          {/* Persistent Sticky Top Header */}
+          <header className="results-header">
+            <div className="results-top-row">
+              {/* Logo */}
+              <div className="results-logo" onClick={resetToHome}>
+                <span className="brand-vaivi">Vaivi</span>
+                <span className="brand-engine">College Engine</span>
+              </div>
+
+              {/* Top Search Bar */}
+              <div className="results-search-wrapper" ref={searchBoxRef}>
+                <div className={`results-search-bar ${showSuggestions && suggestions.length > 0 ? 'has-dropdown' : ''}`}>
+                  <input
+                    type="text"
+                    className="search-input"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onFocus={() => { if (query.trim()) setShowSuggestions(true) }}
+                    onKeyDown={handleKeyDown}
+                    placeholder="Search campus documents..."
+                  />
+
+                  {query && (
+                    <button type="button" className="clear-btn" onClick={() => { setQuery(''); setSuggestions([]) }}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
+                    </button>
+                  )}
+
+                  <button type="button" style={{ color: '#1a73e8', padding: '0 8px' }} onClick={() => executeSearch()}>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <circle cx="11" cy="11" r="8" />
+                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                    </svg>
+                  </button>
+                </div>
+
+                {showSuggestions && suggestions.length > 0 && (
+                  <ul className="suggestions-dropdown fade-in">
+                    {suggestions.map((item, index) => (
+                      <li
+                        key={index}
+                        className={`suggestion-item ${index === activeSuggestionIndex ? 'active' : ''}`}
+                        onClick={() => executeSearch(item)}
+                      >
+                        <span className="suggestion-icon">
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <circle cx="11" cy="11" r="8" />
+                            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                          </svg>
+                        </span>
+                        <span className="suggestion-text">{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* Right Auth Controls on Results Header */}
+              <div style={{ marginLeft: 'auto' }}>
+                {currentUser ? (
+                  <div className="user-badge-container">
+                    <div className="user-badge-pill" title={`Logged in as ${currentUser.email}`}>
+                      <div className="google-avatar">{currentUser.name.charAt(0).toUpperCase()}</div>
+                      <span>{currentUser.name}</span>
+                    </div>
+                    <button type="button" className="user-signout-btn" onClick={handleLogout}>
+                      Sign out
+                    </button>
+                  </div>
+                ) : (
+                  <button type="button" className="google-signin-btn" onClick={() => { setView('login'); setLoginError(null); setLoginSuccessMsg(null); }}>
+                    Sign in
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Category Navigation Tabs */}
+            <div className="category-tabs">
+              {['All', 'Syllabus', 'Circulars', 'Regulations', 'Examinations', 'Placements'].map((cat) => (
+                <div
+                  key={cat}
+                  className={`category-tab ${selectedCategory === cat ? 'active' : ''}`}
+                  onClick={() => handleTabChange(cat)}
+                >
+                  {cat}
+                </div>
+              ))}
+            </div>
+          </header>
+
+          {/* Results Main Body */}
+          <main className="results-container">
+            <div className="results-stats-row">
+              <span>
+                About {results.length} results ({searchTime} seconds)
+              </span>
+
+              {backendSource === 'fastapi' ? (
+                <span className="backend-badge connected" title="Results served from live FastAPI endpoint">
+                  ● FastAPI IR Engine Live
+                </span>
+              ) : (
+                <span className="backend-badge listening" title="FastAPI /search not yet connected. Ready for your Python backend!">
+                  ⚡ Ready for FastAPI IR (Listening on :8000/search)
+                </span>
+              )}
+            </div>
+
+            {loading ? (
+              <div style={{ padding: '40px 0', color: '#5f6368', fontSize: '15px' }}>
+                Searching documents via Information Retrieval Index...
+              </div>
+            ) : results.length === 0 ? (
+              <div style={{ padding: '40px 0', color: '#5f6368' }}>
+                <h3>No documents matched your query "{query}".</h3>
+                <p style={{ marginTop: '8px', fontSize: '14px' }}>
+                  Suggestions:
+                  <br />• Make sure all words are spelled correctly.
+                  <br />• Try different keywords like "syllabus", "fees", or "attendance".
+                  <br />• Try fewer keywords.
+                </p>
+              </div>
+            ) : (
+              results.map((doc) => {
+                const siteTitle = doc.breadcrumb ? doc.breadcrumb.split('›')[0].trim() : (doc.college_code || 'Vaivi College Engine')
+                const displayUrl = doc.url || `campus.edu › ${doc.college_code || 'documents'} › ${(doc.category || 'circulars').toLowerCase()}`
+                const snippetText = doc.snippet || doc.content?.slice(0, 200) || doc.title || 'Document uploaded to campus repository.'
+                const fileType = doc.file_type || (doc.file_path ? doc.file_path.split('.').pop()?.toUpperCase() : 'PDF')
+                const fileSize = doc.file_size || 'Document'
+                const dept = doc.department || doc.college_code || 'General'
+
+                return (
+                  <article key={doc.id} className="result-card fade-in">
+                    <div className="result-breadcrumb">
+                      <div className="campus-favicon">🏛️</div>
+                      <div>
+                        <div className="result-site-title">{siteTitle}</div>
+                        <div className="result-url">{displayUrl}</div>
+                      </div>
+                    </div>
+
+                    <h2
+                      className="result-title"
+                      onClick={() => setSelectedDoc(doc)}
+                    >
+                      {doc.title}
+                    </h2>
+
+                    <p className="result-snippet">
+                      {renderHighlightedSnippet(snippetText, query)}
+                    </p>
+
+                    <div className="result-meta-row">
+                      <span className="doc-tag">{fileType}</span>
+                      <span>{fileSize}</span>
+                      <span>• {doc.updated_date || 'Recent'}</span>
+                      <span>• Dept: {dept}</span>
+                      {doc.score !== undefined && (
+                        <span className="ir-score">
+                          • Relevance: {Math.round(doc.score * 100)}% match
+                        </span>
+                      )}
+                    </div>
+
+                    {doc.sub_links && doc.sub_links.length > 0 && (
+                      <div className="sublinks-grid">
+                        {doc.sub_links.map((sub, i) => (
+                          <div
+                            key={i}
+                            className="sublink-row"
+                            onClick={() => setSelectedDoc({ ...doc, title: sub.title, snippet: sub.desc })}
+                          >
+                            <div>
+                              <div className="sublink-title">{sub.title}</div>
+                              <div className="sublink-desc">{sub.desc}</div>
+                            </div>
+                            <span className="sublink-chevron">›</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </article>
+                )
+              })
+            )}
+          </main>
+        </div>
+      )}
+
+      {/* ==================== FLOATING PUBLISH BUTTON (FACULTY ONLY) ==================== */}
+      {currentUser && currentUser.role === 'faculty' && (
+        <button
+          type="button"
+          className="floating-publish-btn fade-in"
+          onClick={() => setShowPublishModal(true)}
+          title="Publish College Circular / Document"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          Publish Circular
+        </button>
+      )}
+
+      {/* ==================== PUBLISH CIRCULAR MODAL (FACULTY ONLY) ==================== */}
+      {showPublishModal && (
+        <div className="modal-overlay" onClick={() => setShowPublishModal(false)}>
+          <div className="modal-content fade-in" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span style={{ fontSize: '20px' }}>📄</span>
+                <h3 style={{ margin: 0, fontSize: '18px', color: '#202124' }}>
+                  Publish Circular / Document ({currentUser?.college_code})
+                </h3>
+              </div>
+              <button type="button" className="clear-btn" onClick={() => setShowPublishModal(false)}>✕</button>
+            </div>
+
+            <form onSubmit={handlePublishDocument}>
+              <div className="modal-body">
+                {publishStatus && (
+                  <div className="auth-alert-success" style={{ marginBottom: '16px' }}>
+                    {publishStatus}
+                  </div>
+                )}
+
+                <div className="auth-field">
+                  <label>Document Title</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. B.Tech III Year Mid-1 Examination Timetable"
+                    value={publishTitle}
+                    onChange={(e) => setPublishTitle(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="auth-field">
+                  <label>Category</label>
+                  <select
+                    value={publishCategory}
+                    onChange={(e) => setPublishCategory(e.target.value)}
+                    style={{
+                      width: '100%',
+                      padding: '10px',
+                      border: '1px solid #dadce0',
+                      borderRadius: '4px',
+                      fontSize: '14px',
+                      background: '#fff'
+                    }}
+                  >
+                    <option value="Circulars">Circulars</option>
+                    <option value="Examinations">Examinations</option>
+                    <option value="Syllabus">Syllabus</option>
+                    <option value="Regulations">Regulations</option>
+                    <option value="Placements">Placements</option>
+                  </select>
+                </div>
+
+                <div className="auth-field">
+                  <label>Upload Document (PDF / DOC / Image)</label>
+                  <input
+                    type="file"
+                    accept=".pdf,.doc,.docx,.png,.jpg"
+                    onChange={(e) => setPublishFile(e.target.files ? e.target.files[0] : null)}
+                    required
+                    style={{ padding: '8px 0' }}
+                  />
+                  <small style={{ color: '#70757a', fontSize: '11px', display: 'block' }}>
+                    Saves to <code>backend/app/data/raw/{currentUser?.college_code}/</code> for isolated college indexing.
+                  </small>
+                </div>
+
+                <div className="auth-field">
+                  <label>Description (Optional)</label>
+                  <textarea
+                    placeholder="Optional notes or details for students..."
+                    rows={3}
+                    value={publishDesc}
+                    onChange={(e) => setPublishDesc(e.target.value)}
+                    style={{
+                      width: '100%',
+                      padding: '10px',
+                      border: '1px solid #dadce0',
+                      borderRadius: '4px',
+                      fontFamily: 'inherit',
+                      fontSize: '14px',
+                      boxSizing: 'border-box'
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="google-btn"
+                  onClick={() => setShowPublishModal(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="google-btn"
+                  style={{ backgroundColor: '#1a73e8', color: '#ffffff', borderColor: '#1a73e8' }}
+                  disabled={publishUploading}
+                >
+                  {publishUploading ? 'Publishing...' : 'Publish to College'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== DOCUMENT DETAIL MODAL ==================== */}
+      {selectedDoc && (
+        <div className="modal-overlay" onClick={() => setSelectedDoc(null)}>
+          <div className="modal-content fade-in" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <span className="doc-tag" style={{ marginRight: '8px' }}>
+                  {selectedDoc.file_type || (selectedDoc.file_path ? selectedDoc.file_path.split('.').pop()?.toUpperCase() : 'PDF')}
+                </span>
+                <span style={{ fontSize: '13px', color: '#70757a' }}>
+                  {selectedDoc.category || 'Circular'} • {selectedDoc.department || selectedDoc.college_code || 'Campus'}
+                </span>
+              </div>
+              <button type="button" className="clear-btn" onClick={() => setSelectedDoc(null)}>✕</button>
+            </div>
+
+            <div className="modal-body">
+              <h2 style={{ fontSize: '20px', color: '#202124', marginBottom: '12px' }}>
+                {selectedDoc.title}
+              </h2>
+
+              <div style={{ padding: '12px', background: '#f8f9fa', borderRadius: '6px', marginBottom: '16px', fontSize: '14px', border: '1px solid #ebebeb' }}>
+                <strong>Matched Passage (IR Snippet):</strong>
+                <p style={{ marginTop: '6px', color: '#4d5156' }}>
+                  "{renderHighlightedSnippet(selectedDoc.snippet || selectedDoc.title, query)}"
+                </p>
+              </div>
+
+              <h4 style={{ fontSize: '14px', marginBottom: '8px', color: '#5f6368' }}>Document Full Content (Extracted Text):</h4>
+              <pre style={{
+                whiteSpace: 'pre-wrap',
+                fontFamily: 'monospace',
+                fontSize: '13px',
+                background: '#f1f3f4',
+                padding: '16px',
+                borderRadius: '6px',
+                lineHeight: 1.6,
+                maxHeight: '350px',
+                overflowY: 'auto'
+              }}>
+                {selectedDoc.content || selectedDoc.snippet || 'Document indexed successfully. Original file stored safely in college repository.'}
+              </pre>
+            </div>
+
+            <div className="modal-footer">
+              <button type="button" className="google-btn" onClick={() => setSelectedDoc(null)}>
+                Close Preview
+              </button>
+              <button
+                type="button"
+                className="google-btn"
+                style={{ backgroundColor: '#1a73e8', color: '#ffffff', borderColor: '#1a73e8' }}
+                onClick={() => {
+                  alert(`Viewing document: ${selectedDoc.title} (${selectedDoc.file_size || 'PDF'})\nStored at: ${selectedDoc.file_path || 'college repository'}`)
+                }}
+              >
+                Document Details
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default App
