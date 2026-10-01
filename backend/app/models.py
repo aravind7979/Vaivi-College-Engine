@@ -1,0 +1,55 @@
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, UniqueConstraint
+from .database import Base 
+from datetime import datetime 
+
+class College(Base):
+    __tablename__ = "colleges"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255), nullable=False)
+    college_code = Column(String(20), unique=True, nullable=False, index=True)
+    admin_password_hash = Column(String(255), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+class User(Base): 
+    __tablename__ = "users" 
+
+    id = Column(Integer, primary_key=True, index=True) 
+    name = Column(String(100), nullable=False) 
+    college_code = Column(
+        String(20), 
+        ForeignKey("colleges.college_code"),
+        nullable=False, 
+        index=True
+    )
+    email = Column(String(255), nullable=False, index=True)
+    password_hash = Column(String(255), nullable=False)
+    role = Column(String(20), nullable=False)
+    faculty_code = Column(String(50), nullable=True)
+    status = Column(String(20), default="approved")
+    created_at = Column(DateTime, default=datetime.utcnow) 
+    __table_args__ = (
+        UniqueConstraint('college_code', 'email', name='unique_user_college_email'),
+    )
+
+
+class SessionRecord(Base):
+    __tablename__ = "session"
+
+    id = Column(String(64),primary_key= True, index = True)
+    user_id = Column(Integer, nullable=True)
+    college_code = Column(String(20), nullable=True)
+    role = Column(String(20), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+
+class Document(Base):
+    __tablename__ = "documents"
+
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String(255), nullable=False)
+    college_code = Column(String(20), ForeignKey("colleges.college_code"), nullable=False, index=True)
+    file_path = Column(String(500), nullable=False)
+    uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    
