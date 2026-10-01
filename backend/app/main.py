@@ -1,0 +1,445 @@
+import os
+import json
+import bcrypt
+import secrets
+import shutil
+
+from .models import User, SessionRecord, College, Document
+from .database import engine, Sessionlocal, Base, get_db
+from .security.password import hash_password, verify_password
+from .ingestion.document_processor import extract_text_from_pdfs, tokenize_and_clean
+from .indexing.indexer import global_index
+from sqlalchemy.orm import Session
+from datetime import datetime, timedelta
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, HTTPException, Response, Request, Query
+from fastapi import UploadFile, File, Form
+from pydantic import BaseModel
+from pathlib import Path
+
+app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_headers=["*"],
+    allow_methods=["*"],
+    allow_credentials=True,
+)
+
+@app.get('/')
+def msg():
+    return{
+        "message": "Aravind"
+    }
+
+Base.metadata.create_all(bind=engine)
+
+@app.on_event("startup")
+def startup_index_existing_documents():
+    db = Sessionlocal()
+    try:
+        docs = db.query(Document).all()
+        count = 0
+        for doc in docs:
+            file_disk_path = RAW_DATA_DIR/doc.college_code/Path(doc.file_path).name
+            extracted_text = ""
+            if file_disk_path.exists():
+                try:
+                    extracted_text = extract_text_from_pdfs(file_disk_path)
+                except Exception as e:
+                    print(f"Error reading {file_disk_path}: {e}")
+
+            pdf_tokens = tokenize_and_clean(extracted_text)
+            title_tokens = tokenize_and_clean(doc.title)
+            all_tokens = list(set(pdf_tokens + title_tokens))
+
+            file_size_kb = round(file_disk_path.stat().st_size/1024, 1) if file_disk_path.exists() else 0
+
+            global_index.add_document(
+                doc_id = doc.id,
+                terms = all_tokens,
+                metadata={
+                    "id": doc.id,
+                    "title": doc.title,
+                    "college_code": doc.college_code,
+                    "file_path": doc.file_path,
+                    "category": "Circulars",
+                    "breadcrumb": f"{doc.college_code} > circulars",
+                    "snippet": extracted_text[:240] + "..." if extracted_text else doc.title,
+                    "content": extracted_text,
+                    "file_type": "PDF",
+                    "file_size": f"{file_size_kb} KB",
+                    "department": doc.college_code
+                }
+            )
+            count += 1
+        print(f"[Vaivi College Engine] Successfully indexed {count} existing documents on startup.")
+    finally:
+        db.close()
+
+class UserCreate(BaseModel):
+    name: str
+    college_code: str
+    email: str
+    password: str
+    role: str
+    faculty_code: str | None = None
+
+@app.post("/users")
+def create_user(user_data: UserCreate, db: Session = Depends(get_db)):
+    college = db.query(College).filter(College.college_code == user_data.college_code).first()
+    if not college:
+        raise HTTPException(status_code=400, detail="Invalid college code. College not registered.")
+    existing_user = db.query(User).filter(User.college_code == user_data.college_code, User.email == user_data.email).first()
+    if existing_user:
+        raise HTTPException(status_code=400, detail= "Email already registered in this college.")
+    
+    status = "approved"
+    if user_data.role == "faculty":
+        if not user_data.faculty_code:
+            raise HTTPException(status_code=400, detail="Faculty ID is required for faculty registration.")
+        status = "pending"
+
+    new_user = User(
+        name = user_data.name,
+        college_code=user_data.college_code,
+        email = user_data.email,
+        password_hash = hash_password(user_data.password),
+        role=user_data.role,
+        faculty_code=user_data.faculty_code,
+        status=status
+    )
+
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    return{
+        "message": "User registered successfully" if status == "approved" else "Verification request sent to College Admin.",
+        "user":{
+            "id": new_user.id,
+            "name": new_user.name,
+            "college_code": new_user.college_code,
+            "email": new_user.email,
+            "role": new_user.role,
+            "status": new_user.status
+        }
+    }
+
+@app.get('/users')
+def get_users(db: Session = Depends(get_db)):
+    result=[]
+
+    users = db.query(User).all()
+ 
+    return [
+        {"id": u.id, "name": u.name, "email": u.email, "role": u.role}
+        for u in users
+    ]
+
+class LoginRequest(BaseModel):
+    college_code: str
+    email: str
+    password: str
+
+@app.post("/login")
+def login(login_data: LoginRequest, response: Response, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.college_code == login_data.college_code, User.email == login_data.email).first()
+    if not user or not verify_password(login_data.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid  college code, email or password")
+    
+    if user.role == "faculty" and user.status != "approved":
+        raise HTTPException(status_code=403, detail="Your faculty account is pending verification by your College Admin.")
+    session_token=secrets.token_hex(32)
+    expiry=datetime.utcnow() + timedelta(days=7)
+
+    session_record = SessionRecord(
+        id=session_token,
+        user_id=user.id,
+        college_code=user.college_code,
+        role=user.role,
+        expires_at=expiry
+    )
+
+    db.add(session_record)
+    db.commit()
+
+    response.set_cookie(
+        key="session_id", 
+        value=session_token,
+        httponly=True,
+        samesite="lax",
+        secure=False,
+        max_age=7*24*3600
+    )
+
+    return {
+        "message": "Login Successful",
+        "user":{
+            "id": user.id,
+            "name": user.name,
+            "college_code": user.college_code,
+            "email": user.email,
+            "role": user.role
+        }
+    }
+
+
+@app.get("/me")
+def get_current_user(request: Request, db: Session = Depends(get_db)):
+    session_id = request.cookies.get("session_id")
+    if not session_id:
+        raise HTTPException(status_code=401, detail="Not authenticated, Please log in.")
+
+    session_record = db.query(SessionRecord).filter(SessionRecord.id == session_id).first()
+    if not session_record:
+        raise HTTPException(status_code=401, detail="Invalid session")
+
+    if session_record.expires_at < datetime.utcnow():
+        db.delete(session_record)
+        db.commit()
+        raise HTTPException(status_code=401, detail="Session expired. Please log in again.")
+
+    if session_record.role == "admin":
+        return{
+            "id": 0,
+            "name": f"{session_record.college_code} Admin",
+            "email": f"admin@{session_record.college_code.lower()}.ac.in",
+            "role": "admin",
+            "college_code": session_record.college_code
+        }
+
+    user = db.query(User).filter(User.id == session_record.user_id).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found.")
+
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "role": user.role,
+        "college_code": user.college_code
+    }
+
+@app.post("/logout")
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    session_id = request.cookies.get("session_id")
+    if session_id:
+        db.query(SessionRecord).filter(SessionRecord.id == session_id).delete()
+        db.commit()
+
+    response.delete_cookie(key="session_id")
+    return{
+        "message": "Logged out successfully"
+    }
+
+#_____________________________________
+KEYWORDS=[
+    "vaishnavi", "love", "fastapi", "Smart India Hackathon Last Date", "Mid examination time table for 3rd years", "Smart Interview short listed students", "Fee reumbursement payment status"
+]
+
+@app.get("/suggestions")
+def get_suggestions(q: str = Query("", description="Query String")):
+    if not q.strip():
+        return []
+
+    matches = [word for word in KEYWORDS if q.lower() in word.lower()]
+    return matches[:8]
+#_____________________________________
+
+class AdminLoginRequest(BaseModel):
+    college_code: str
+    password: str
+
+@app.post("/admin/login")
+def admin_login(data: AdminLoginRequest, response: Response, db: Session= Depends(get_db)):
+    college = db.query(College).filter(College.college_code == data.college_code).first()
+    if not college or not verify_password(data.password, college.admin_password_hash):
+        raise HTTPException(status_code=401, detail="Invalid College Code or Admin Password")
+
+    session_token=secrets.token_hex(32)
+    session_record = SessionRecord(
+        id=session_token,
+        user_id=None,
+        college_code=college.college_code,
+        role="admin",
+        expires_at=datetime.utcnow() + timedelta(days=1)
+    )
+
+    db.add(session_record)
+    db.commit()
+
+    response.set_cookie(
+        key="session_id",
+        value=session_token,
+        httponly=True,
+        samesite="lax",
+        max_age=86400
+    )
+
+    return{
+        "message": "Admin login successfully",
+        "user":{
+            "id": 0,
+            "name": f"{college.name} Admin",
+            "role": "admin", 
+            "college_code": college.college_code
+        }
+    }
+
+@app.get("/admin/faculty/pending")
+def get_pending_faculty(request: Request, db: Session = Depends(get_db)):
+    session_id = request.cookies.get("session_id")
+    session = db.query(SessionRecord).filter(SessionRecord.id == session_id).first()
+    if not session or session.role != "admin":
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    pending = db.query(User).filter(User.college_code == session.college_code, User.role == "faculty", User.status == "pending").all()
+
+    return[
+        {
+            "id": f.id,
+            "name": f.name,
+            "email": f.email,
+            "college_code": f.college_code,
+            "faculty_code": f.faculty_code,
+            "created_at": f.created_at.strftime("%Y-%m-%d %H:%M")
+        }
+        for f in pending
+    ]
+
+@app.post("/admin/faculty/{user_id}/approve")
+def approve_faculty(user_id: int, request: Request, db: Session = Depends(get_db)):
+    session_id = request.cookies.get("session_id")
+    session = db.query(SessionRecord).filter(SessionRecord.id == session_id).first()
+    if not session or session.role != "admin":
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    user = db.query(User).filter(User.id == user_id, User.college_code == session.college_code).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Faculty request not found")
+
+    user.status = "approved"
+    db.commit()
+    return {
+        "message": f" Faculty {user.name} approved successfully"
+    }
+
+@app.post("/admin/faculty/{user_id}/reject")
+def reject_faculty(user_id: int, request: Request, db: Session = Depends(get_db)):
+    session_id = request.cookies.get("session_id")
+    session = db.query(SessionRecord).filter(SessionRecord.id == session_id).first()
+    if not session or session.role != "admin":
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    user = db.query(User).filter(User.id == user_id, User.college_code == session.college_code).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Faculty request not found")
+    user.status = "rejected"
+    db.commit()
+    return {"message": f"Faculty {user.name} rejected"}
+
+RAW_DATA_DIR = Path(__file__).resolve().parent/"data"/"raw"
+
+@app.post("/documents/upload")
+async def upload_document(
+    file: UploadFile = File(...),
+    title: str = Form(...),
+    category: str = Form("Circulars"),
+    description: str = Form(""),
+    request: Request = None,
+    db: Session = Depends(get_db)
+):
+
+    session_id = request.cookies.get("session_id")
+    session = db.query(SessionRecord).filter(SessionRecord.id == session_id).first()
+    if not session or session.role != "faculty":
+        raise HTTPException(status_code=401, detail="Only approved faculty can publish documents.")
+        
+    college_code = session.college_code
+
+    college_dir = RAW_DATA_DIR/college_code
+    college_dir.mkdir(parents=True, exist_ok=True)
+
+    file_save_path = college_dir/file.filename
+    with open(file_save_path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+
+    relative_path = f"raw/{college_code}/{file.filename}"
+
+    new_doc = Document(
+        title=title if title.strip() else file.filename,
+        college_code=college_code,
+        file_path=relative_path,
+        uploaded_by=session.user_id
+    )
+
+    db.add(new_doc)
+    db.commit()
+    db.refresh(new_doc)
+
+    extracted_text = extract_text_from_pdfs(file_save_path)
+    tokens = tokenize_and_clean(extracted_text)
+
+    title_tokens = tokenize_and_clean(new_doc.title)
+    all_tokens = list(set(tokens + title_tokens))
+    
+    global_index.add_document(
+        doc_id=new_doc.id,
+        terms=tokens,
+        metadata={
+            "id": new_doc.id,
+            "title": new_doc.title,
+            "college_code": new_doc.college_code,
+            "file_path": new_doc.file_path,
+            "category": category,
+            "breadcrumb": f"{new_doc.college_code} › {category.lower()}",
+            "snippet": extracted_text[:240] + "..." if extracted_text else "No preview available",
+            "content": extracted_text,
+            "file_type": "PDF",
+            "file_size": f"{round(file_save_path.stat().st_size / 1024, 1)} KB",
+            "department": new_doc.college_code
+        }
+    )
+
+    return{
+        "message": f"Document uploaded successfully and isolated for {college_code}!",
+        "document":{
+            "id": new_doc.id,
+            "title": new_doc.title,
+            "college_code": new_doc.college_code,
+            "file_path": new_doc.file_path
+        }
+    }
+
+
+@app.get("/search")
+def search_documents(q: str, request: Request, db: Session = Depends(get_db)):
+    session_id = request.cookies.get("session_id")
+    session = db.query(SessionRecord).filter(SessionRecord.id == session_id).first()
+
+    if not session:
+        raise HTTPException(status_code=401, detail="Please sign in to continue your search.")
+
+    user_college = session.college_code
+
+    query_tokens=tokenize_and_clean(q)
+    if not query_tokens:
+        return {"documents": []}
+
+    candidate_doc_ids = global_index.search_candidates(query_tokens)
+    
+    isolated_candidates = []
+    for doc_id in candidate_doc_ids:
+        doc_meta = global_index.doc_metadata.get(doc_id)
+        if doc_meta and doc_meta["college_code"] == user_college:
+            isolated_candidates.append(doc_meta)
+        else:
+            pass
+
+    return {
+        "query": q,
+        "user_college": user_college,
+        "documents": isolated_candidates
+    }
