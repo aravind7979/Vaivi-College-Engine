@@ -387,7 +387,7 @@ async def upload_document(
     
     global_index.add_document(
         doc_id=new_doc.id,
-        terms=tokens,
+        terms=all_tokens,
         metadata={
             "id": new_doc.id,
             "title": new_doc.title,
@@ -430,16 +430,12 @@ def search_documents(q: str, request: Request, db: Session = Depends(get_db)):
 
     candidate_doc_ids = global_index.search_candidates(query_tokens)
     
-    isolated_candidates = []
-    for doc_id in candidate_doc_ids:
-        doc_meta = global_index.doc_metadata.get(doc_id)
-        if doc_meta and doc_meta["college_code"] == user_college:
-            isolated_candidates.append(doc_meta)
-        else:
-            pass
+    isolated_doc_ids = [ doc_id for doc_id in candidate_doc_ids if global_index.doc_metadata.get(doc_id, {}).get("college_code") == user_college]
+
+    ranked_documents = global_index.rank_documents(query_tokens, isolated_doc_ids)
 
     return {
         "query": q,
         "user_college": user_college,
-        "documents": isolated_candidates
+        "documents": ranked_documents
     }
