@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, UniqueConstraint, Text
 from .database import Base 
 from datetime import datetime 
 
@@ -49,7 +49,9 @@ class Document(Base):
     id = Column(Integer, primary_key=True, index=True)
     title = Column(String(255), nullable=False)
     college_code = Column(String(20), ForeignKey("colleges.college_code"), nullable=False, index=True)
-    file_path = Column(String(500), nullable=False)
+    content_type = Column(String(50), default = "pdf")
+    extracted_content = Column(Text, nullable = False)
+    file_path = Column(String(500), nullable=True)
     uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     

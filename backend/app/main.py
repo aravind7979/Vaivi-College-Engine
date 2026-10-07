@@ -7,12 +7,13 @@ import shutil
 from .models import User, SessionRecord, College, Document
 from .database import engine, Sessionlocal, Base, get_db
 from .security.password import hash_password, verify_password
-from .ingestion.document_processor import extract_text_from_pdfs, tokenize_and_clean
+from .ingestion.document_processor import extract_text_from_pdfs, tokenize_and_clean, process_college_content
 from .indexing.indexer import global_index
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi import Depends, HTTPException, Response, Request, Query
 from fastapi import UploadFile, File, Form
 from pydantic import BaseModel
@@ -43,37 +44,48 @@ def startup_index_existing_documents():
         docs = db.query(Document).all()
         count = 0
         for doc in docs:
-            file_disk_path = RAW_DATA_DIR/doc.college_code/Path(doc.file_path).name
-            extracted_text = ""
-            if file_disk_path.exists():
-                try:
-                    extracted_text = extract_text_from_pdfs(file_disk_path)
-                except Exception as e:
-                    print(f"Error reading {file_disk_path}: {e}")
+            extracted_text = doc.extracted_content or ""
+            detected_type = doc.content_type or "pdf"
+            file_size_display = "Text Notice"
 
-            pdf_tokens = tokenize_and_clean(extracted_text)
+            if doc.file_path:
+                file_disk_path = RAW_DATA_DIR / doc.college_code / Path(doc.file_path).name
+                if file_disk_path.exists():
+                    try:
+                        file_size_display = f"{round(file_disk_path.stat().st_size / 1024, 1)} KB"
+                        if not extracted_text:
+                            extracted_text, detected_type = process_college_content(file_path=file_disk_path)
+                            doc.extracted_content = extracted_text
+                            doc.content_type = detected_type
+                            db.commit()
+                    except Exception as e:
+                        print(f"Error reading {file_disk_path}: {e}")
+
+            content_tokens = tokenize_and_clean(extracted_text)
             title_tokens = tokenize_and_clean(doc.title)
-            all_tokens = list(set(pdf_tokens + title_tokens))
+            all_tokens = list(set(content_tokens + title_tokens))
 
-            file_size_kb = round(file_disk_path.stat().st_size/1024, 1) if file_disk_path.exists() else 0
+            file_badge = detected_type.upper()
 
             global_index.add_document(
-                doc_id = doc.id,
-                terms = all_tokens,
+                doc_id=doc.id,
+                terms=all_tokens,
                 metadata={
                     "id": doc.id,
                     "title": doc.title,
                     "college_code": doc.college_code,
                     "file_path": doc.file_path,
+                    "content_type": detected_type,
                     "category": "Circulars",
-                    "breadcrumb": f"{doc.college_code} > circulars",
+                    "breadcrumb": f"{doc.college_code} › circulars",
                     "snippet": extracted_text[:240] + "..." if extracted_text else doc.title,
                     "content": extracted_text,
-                    "file_type": "PDF",
-                    "file_size": f"{file_size_kb} KB",
+                    "file_type": file_badge,
+                    "file_size": file_size_display,
                     "department": doc.college_code
                 }
             )
+
             count += 1
         print(f"[Vaivi College Engine] Successfully indexed {count} existing documents on startup.")
     finally:
@@ -344,10 +356,11 @@ RAW_DATA_DIR = Path(__file__).resolve().parent/"data"/"raw"
 
 @app.post("/documents/upload")
 async def upload_document(
-    file: UploadFile = File(...),
+    file: UploadFile = File(None),
     title: str = Form(...),
     category: str = Form("Circulars"),
     description: str = Form(""),
+    raw_text: str = Form(None),
     request: Request = None,
     db: Session = Depends(get_db)
 ):
@@ -362,15 +375,31 @@ async def upload_document(
     college_dir = RAW_DATA_DIR/college_code
     college_dir.mkdir(parents=True, exist_ok=True)
 
-    file_save_path = college_dir/file.filename
-    with open(file_save_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    relative_path = None
+    extracted_text = ""
+    detected_type = "text"
 
-    relative_path = f"raw/{college_code}/{file.filename}"
+    if file and file.filename:
+        file_save_path = college_dir/file.filename
+        with open(file_save_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+
+        relative_path = f"raw/{college_code}/{file.filename}"
+        extracted_text, detected_type = process_college_content(file_path=file_save_path)
+        file_size_display = f"{round(file_save_path.stat().st_size / 1024, 1)} KB"
+
+    elif raw_text and raw_text.strip():
+        extracted_text, detected_type = process_college_content(raw_text=raw_text)
+        file_size_display = "Text Notice"
+
+    else:
+        raise HTTPException(status_code = 400, detail = "Please upload a document file or enter text.")
 
     new_doc = Document(
-        title=title if title.strip() else file.filename,
+        title=title.strip() if title.strip() else (file.filename if file else "Campus Announcement"),
         college_code=college_code,
+        content_type=detected_type,
+        extracted_content=extracted_text,
         file_path=relative_path,
         uploaded_by=session.user_id
     )
@@ -379,12 +408,12 @@ async def upload_document(
     db.commit()
     db.refresh(new_doc)
 
-    extracted_text = extract_text_from_pdfs(file_save_path)
-    tokens = tokenize_and_clean(extracted_text)
-
+    content_tokens = tokenize_and_clean(extracted_text)
     title_tokens = tokenize_and_clean(new_doc.title)
-    all_tokens = list(set(tokens + title_tokens))
-    
+    all_tokens = list(set(content_tokens + title_tokens))
+
+    file_badge = detected_type.upper()
+
     global_index.add_document(
         doc_id=new_doc.id,
         terms=all_tokens,
@@ -393,18 +422,19 @@ async def upload_document(
             "title": new_doc.title,
             "college_code": new_doc.college_code,
             "file_path": new_doc.file_path,
-            "category": category,
-            "breadcrumb": f"{new_doc.college_code} › {category.lower()}",
-            "snippet": extracted_text[:240] + "..." if extracted_text else "No preview available",
+            "content_type": detected_type,
+            "category": "Circulars",
+            "breadcrumb": f"{new_doc.college_code} > circulars",
+            "snippet": extracted_text[:240] + "..." if extracted_text else new_doc.title,
             "content": extracted_text,
-            "file_type": "PDF",
-            "file_size": f"{round(file_save_path.stat().st_size / 1024, 1)} KB",
+            "file_type": file_badge,
+            "file_size": file_size_display,
             "department": new_doc.college_code
         }
     )
 
     return{
-        "message": f"Document uploaded successfully and isolated for {college_code}!",
+        "message": f"Notice published successfully as {file_badge} for {college_code}!",
         "document":{
             "id": new_doc.id,
             "title": new_doc.title,
@@ -413,6 +443,28 @@ async def upload_document(
         }
     }
 
+@app.get("/documents/{doc_id}/file")
+def get_document_file(doc_id: int, request: Request, db: Session = Depends(get_db)):
+    session_id = request.cookies.get("session_id")
+    session = db.query(SessionRecord).filter(SessionRecord.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=401, detail="Please sign in to view documents.")
+
+    doc = db.query(Document).filter(Document.id == doc_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    if doc.college_code != session.college_code:
+        raise HTTPException(status_code=403, detail="Access denied. Document belongs to another college.")
+
+    if not doc.file_path:
+        raise HTTPException(status_code=400, detail="This is a text announcement with no attached file.")
+
+    disk_path = RAW_DATA_DIR / doc.college_code / Path(doc.file_path).name
+    if not disk_path.exists():
+        raise HTTPException(status_code=404, detail="File not found on server disk.")
+
+    return FileResponse(disk_path)
 
 @app.get("/search")
 def search_documents(q: str, request: Request, db: Session = Depends(get_db)):

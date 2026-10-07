@@ -41,6 +41,7 @@ export interface DocumentItem {
   file_size?: string
   college_code?: string
   file_path?: string
+  content_type?: string // 'pdf' | 'image' | 'text'
   score?: number
   updated_date?: string
   sub_links?: SubLink[]
@@ -72,6 +73,12 @@ const DEFAULT_CAMPUS_DOCS: DocumentItem[] = [
 ]
 
 const DEFAULT_SUGGESTIONS: string[] = []
+
+const roundFileSize = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
 
 type ViewState = 'home' | 'results' | 'login' | 'signup' | 'admin'
 
@@ -109,10 +116,13 @@ function App() {
 
   // Publish Circular Modal State (Faculty Only)
   const [showPublishModal, setShowPublishModal] = useState<boolean>(false)
+  const [publishType, setPublishType] = useState<'file' | 'text'>('file')
   const [publishTitle, setPublishTitle] = useState<string>('')
   const [publishCategory, setPublishCategory] = useState<string>('Circulars')
   const [publishDesc, setPublishDesc] = useState<string>('')
   const [publishFile, setPublishFile] = useState<File | null>(null)
+  const [publishRawText, setPublishRawText] = useState<string>('')
+  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null)
   const [publishStatus, setPublishStatus] = useState<string | null>(null)
   const [publishUploading, setPublishUploading] = useState<boolean>(false)
 
@@ -381,20 +391,51 @@ function App() {
     }
   }
 
-  // 6. Faculty Publish Circular Handler
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files ? e.target.files[0] : null
+    setPublishFile(file)
+    if (file && file.type.startsWith('image/')) {
+      const url = URL.createObjectURL(file)
+      setImagePreviewUrl(url)
+    } else {
+      setImagePreviewUrl(null)
+    }
+    if (file && !publishTitle) {
+      const nameWithoutExt = file.name.replace(/\.[^/.]+$/, '')
+      setPublishTitle(nameWithoutExt)
+    }
+  }
+
+  // 6. Faculty Publish Multimodal Notice Handler
   const handlePublishDocument = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!publishFile) {
-      setPublishStatus('Please select a circular document (PDF/DOC) to publish.')
+
+    if (publishType === 'file' && !publishFile) {
+      setPublishStatus('Please select a circular document (PDF / Image) to publish.')
+      return
+    }
+
+    if (publishType === 'text' && !publishRawText.trim()) {
+      setPublishStatus('Please paste or type the announcement text before publishing.')
       return
     }
 
     setPublishUploading(true)
-    setPublishStatus('Uploading & indexing circular for your college...')
+    setPublishStatus(
+      publishType === 'file'
+        ? 'Uploading file & extracting content (OCR / PDF Parser)...'
+        : 'Indexing announcement into College Search Engine...'
+    )
 
     const formData = new FormData()
-    formData.append('file', publishFile)
-    formData.append('title', publishTitle || publishFile.name)
+    if (publishType === 'file' && publishFile) {
+      formData.append('file', publishFile)
+      formData.append('title', publishTitle.trim() || publishFile.name)
+    } else {
+      formData.append('raw_text', publishRawText)
+      formData.append('title', publishTitle.trim() || 'WhatsApp Campus Notice')
+    }
+
     formData.append('category', publishCategory)
     formData.append('description', publishDesc)
     if (currentUser?.college_code) {
@@ -408,12 +449,18 @@ function App() {
         body: formData
       })
       if (res.ok) {
-        setPublishStatus('Circular published successfully! It is now searchable by students.')
+        const data = await res.json()
+        setPublishStatus(data.message || 'Notice published successfully! Now searchable across campus.')
+        // Refresh live search if query exists
+        if (query.trim()) {
+          executeSearch(query)
+        }
       } else {
-        setPublishStatus('Uploaded to college storage. Ready for IR indexing.')
+        const errData = await res.json().catch(() => ({}))
+        setPublishStatus(errData.detail || 'Upload failed. Please check backend.')
       }
     } catch {
-      setPublishStatus('Circular saved locally in backend/app/data/raw/KPRIT/! Search engine will index it.')
+      setPublishStatus('Server unreachable. Make sure backend is running on port 8000.')
     } finally {
       setPublishUploading(false)
       setTimeout(() => {
@@ -422,7 +469,10 @@ function App() {
         setPublishTitle('')
         setPublishDesc('')
         setPublishFile(null)
-      }, 2500)
+        setPublishRawText('')
+        setImagePreviewUrl(null)
+        setPublishType('file')
+      }, 2200)
     }
   }
 
@@ -1295,7 +1345,11 @@ function App() {
                 const displayUrl = doc.url || `campus.edu › ${doc.college_code || 'documents'} › ${(doc.category || 'circulars').toLowerCase()}`
                 const snippetText = doc.snippet || doc.content?.slice(0, 200) || doc.title || 'Document uploaded to campus repository.'
                 const fileType = doc.file_type || (doc.file_path ? doc.file_path.split('.').pop()?.toUpperCase() : 'PDF')
-                const fileSize = doc.file_size || 'Document'
+                const isImage = (doc.content_type === 'image') || fileType === 'IMAGE' || fileType === 'PNG' || fileType === 'JPG' || fileType === 'JPEG'
+                const isText = (doc.content_type === 'text') || fileType === 'TEXT'
+                const badgeClass = isImage ? 'doc-tag doc-tag-image' : isText ? 'doc-tag doc-tag-text' : 'doc-tag doc-tag-pdf'
+                const badgeLabel = isImage ? '🖼️ IMAGE (OCR)' : isText ? '💬 TEXT NOTICE' : `📄 ${fileType}`
+                const fileSize = doc.file_size || (isText ? 'Text Notice' : 'Document')
                 const dept = doc.department || doc.college_code || 'General'
 
                 return (
@@ -1320,7 +1374,7 @@ function App() {
                     </p>
 
                     <div className="result-meta-row">
-                      <span className="doc-tag">{fileType}</span>
+                      <span className={badgeClass}>{badgeLabel}</span>
                       <span>{fileSize}</span>
                       <span>• {doc.updated_date || 'Recent'}</span>
                       <span>• Dept: {dept}</span>
@@ -1372,15 +1426,15 @@ function App() {
         </button>
       )}
 
-      {/* ==================== PUBLISH CIRCULAR MODAL (FACULTY ONLY) ==================== */}
+      {/* ==================== PUBLISH MULTIMODAL NOTICE MODAL (FACULTY ONLY) ==================== */}
       {showPublishModal && (
         <div className="modal-overlay" onClick={() => setShowPublishModal(false)}>
-          <div className="modal-content fade-in" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
+          <div className="modal-content fade-in" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '540px' }}>
             <div className="modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ fontSize: '20px' }}>📄</span>
+                <span style={{ fontSize: '20px' }}>📢</span>
                 <h3 style={{ margin: 0, fontSize: '18px', color: '#202124' }}>
-                  Publish Circular / Document ({currentUser?.college_code})
+                  Publish College Notice ({currentUser?.college_code})
                 </h3>
               </div>
               <button type="button" className="clear-btn" onClick={() => setShowPublishModal(false)}>✕</button>
@@ -1394,11 +1448,29 @@ function App() {
                   </div>
                 )}
 
+                {/* Multimodal Tab Switcher */}
+                <div className="publish-tabs">
+                  <button
+                    type="button"
+                    className={`publish-tab-btn ${publishType === 'file' ? 'active' : ''}`}
+                    onClick={() => setPublishType('file')}
+                  >
+                    📎 Upload Document / Image
+                  </button>
+                  <button
+                    type="button"
+                    className={`publish-tab-btn ${publishType === 'text' ? 'active' : ''}`}
+                    onClick={() => setPublishType('text')}
+                  >
+                    💬 WhatsApp / Text Notice
+                  </button>
+                </div>
+
                 <div className="auth-field">
-                  <label>Document Title</label>
+                  <label>Notice Title</label>
                   <input
                     type="text"
-                    placeholder="e.g. B.Tech III Year Mid-1 Examination Timetable"
+                    placeholder={publishType === 'file' ? 'e.g. B.Tech III Year Mid-1 Exam Timetable' : 'e.g. Holiday Notice - Gandhi Jayanti'}
                     value={publishTitle}
                     onChange={(e) => setPublishTitle(e.target.value)}
                     required
@@ -1427,25 +1499,73 @@ function App() {
                   </select>
                 </div>
 
-                <div className="auth-field">
-                  <label>Upload Document (PDF / DOC / Image)</label>
-                  <input
-                    type="file"
-                    accept=".pdf,.doc,.docx,.png,.jpg"
-                    onChange={(e) => setPublishFile(e.target.files ? e.target.files[0] : null)}
-                    required
-                    style={{ padding: '8px 0' }}
-                  />
-                  <small style={{ color: '#70757a', fontSize: '11px', display: 'block' }}>
-                    Saves to <code>backend/app/data/raw/{currentUser?.college_code}/</code> for isolated college indexing.
-                  </small>
-                </div>
+                {publishType === 'file' ? (
+                  <div className="auth-field">
+                    <label>Upload Document (PDF / Image / DOC)</label>
+                    <input
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
+                      onChange={handleFileChange}
+                      required={!publishFile}
+                      style={{ padding: '8px 0' }}
+                    />
+                    {imagePreviewUrl && (
+                      <div className="upload-preview-card">
+                        <img src={imagePreviewUrl} alt="Notice Preview" className="upload-preview-thumb" />
+                        <div style={{ fontSize: '13px', color: '#3c4043' }}>
+                          <strong>{publishFile?.name}</strong>
+                          <div style={{ color: '#5f6368', fontSize: '11px' }}>
+                            {publishFile ? `${roundFileSize(publishFile.size)} • OCR will extract text automatically` : ''}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    {!imagePreviewUrl && publishFile && (
+                      <div className="upload-preview-card">
+                        <span style={{ fontSize: '24px' }}>📄</span>
+                        <div style={{ fontSize: '13px', color: '#3c4043' }}>
+                          <strong>{publishFile.name}</strong>
+                          <div style={{ color: '#5f6368', fontSize: '11px' }}>
+                            {roundFileSize(publishFile.size)} • Ready to index
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    <small style={{ color: '#70757a', fontSize: '11px', display: 'block', marginTop: '4px' }}>
+                      Supports PDFs and images. OCR automatically converts circular photos into searchable text.
+                    </small>
+                  </div>
+                ) : (
+                  <div className="auth-field">
+                    <label>Notice / WhatsApp Announcement Text</label>
+                    <textarea
+                      placeholder={`Paste official WhatsApp notice or circular text here...\n\nExample:\nDear Students & Faculty, Tomorrow will be a holiday for all departments on account of...`}
+                      rows={5}
+                      value={publishRawText}
+                      onChange={(e) => setPublishRawText(e.target.value)}
+                      required={publishType === 'text'}
+                      style={{
+                        width: '100%',
+                        padding: '10px',
+                        border: '1px solid #dadce0',
+                        borderRadius: '4px',
+                        fontFamily: 'inherit',
+                        fontSize: '14px',
+                        boxSizing: 'border-box',
+                        lineHeight: 1.5
+                      }}
+                    />
+                    <small style={{ color: '#16a34a', fontSize: '11px', display: 'block', marginTop: '4px' }}>
+                      ✓ Pure text notice will be indexed instantly into the search engine with zero file size.
+                    </small>
+                  </div>
+                )}
 
                 <div className="auth-field">
-                  <label>Description (Optional)</label>
+                  <label>Description / Additional Notes (Optional)</label>
                   <textarea
                     placeholder="Optional notes or details for students..."
-                    rows={3}
+                    rows={2}
                     value={publishDesc}
                     onChange={(e) => setPublishDesc(e.target.value)}
                     style={{
@@ -1475,7 +1595,7 @@ function App() {
                   style={{ backgroundColor: '#1a73e8', color: '#ffffff', borderColor: '#1a73e8' }}
                   disabled={publishUploading}
                 >
-                  {publishUploading ? 'Publishing...' : 'Publish to College'}
+                  {publishUploading ? 'Publishing & Indexing...' : 'Publish to College'}
                 </button>
               </div>
             </form>
@@ -1484,67 +1604,105 @@ function App() {
       )}
 
       {/* ==================== DOCUMENT DETAIL MODAL ==================== */}
-      {selectedDoc && (
-        <div className="modal-overlay" onClick={() => setSelectedDoc(null)}>
-          <div className="modal-content fade-in" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <div>
-                <span className="doc-tag" style={{ marginRight: '8px' }}>
-                  {selectedDoc.file_type || (selectedDoc.file_path ? selectedDoc.file_path.split('.').pop()?.toUpperCase() : 'PDF')}
-                </span>
-                <span style={{ fontSize: '13px', color: '#70757a' }}>
-                  {selectedDoc.category || 'Circular'} • {selectedDoc.department || selectedDoc.college_code || 'Campus'}
-                </span>
-              </div>
-              <button type="button" className="clear-btn" onClick={() => setSelectedDoc(null)}>✕</button>
-            </div>
+      {selectedDoc && (() => {
+        const selFileType = selectedDoc.file_type || (selectedDoc.file_path ? selectedDoc.file_path.split('.').pop()?.toUpperCase() : 'PDF')
+        const selIsImage = (selectedDoc.content_type === 'image') || selFileType === 'IMAGE' || selFileType === 'PNG' || selFileType === 'JPG' || selFileType === 'JPEG'
+        const selIsText = (selectedDoc.content_type === 'text') || selFileType === 'TEXT'
+        const selBadgeClass = selIsImage ? 'doc-tag doc-tag-image' : selIsText ? 'doc-tag doc-tag-text' : 'doc-tag doc-tag-pdf'
+        const selBadgeLabel = selIsImage ? '🖼️ IMAGE (OCR)' : selIsText ? '💬 TEXT NOTICE' : `📄 ${selFileType}`
 
-            <div className="modal-body">
-              <h2 style={{ fontSize: '20px', color: '#202124', marginBottom: '12px' }}>
-                {selectedDoc.title}
-              </h2>
-
-              <div style={{ padding: '12px', background: '#f8f9fa', borderRadius: '6px', marginBottom: '16px', fontSize: '14px', border: '1px solid #ebebeb' }}>
-                <strong>Matched Passage (IR Snippet):</strong>
-                <p style={{ marginTop: '6px', color: '#4d5156' }}>
-                  "{renderHighlightedSnippet(selectedDoc.snippet || selectedDoc.title, query)}"
-                </p>
+        return (
+          <div className="modal-overlay" onClick={() => setSelectedDoc(null)}>
+            <div className="modal-content fade-in" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <div>
+                  <span className={selBadgeClass} style={{ marginRight: '8px' }}>
+                    {selBadgeLabel}
+                  </span>
+                  <span style={{ fontSize: '13px', color: '#70757a' }}>
+                    {selectedDoc.category || 'Circular'} • {selectedDoc.department || selectedDoc.college_code || 'Campus'}
+                  </span>
+                </div>
+                <button type="button" className="clear-btn" onClick={() => setSelectedDoc(null)}>✕</button>
               </div>
 
-              <h4 style={{ fontSize: '14px', marginBottom: '8px', color: '#5f6368' }}>Document Full Content (Extracted Text):</h4>
-              <pre style={{
-                whiteSpace: 'pre-wrap',
-                fontFamily: 'monospace',
-                fontSize: '13px',
-                background: '#f1f3f4',
-                padding: '16px',
-                borderRadius: '6px',
-                lineHeight: 1.6,
-                maxHeight: '350px',
-                overflowY: 'auto'
-              }}>
-                {selectedDoc.content || selectedDoc.snippet || 'Document indexed successfully. Original file stored safely in college repository.'}
-              </pre>
-            </div>
+              <div className="modal-body">
+                <h2 style={{ fontSize: '20px', color: '#202124', marginBottom: '12px' }}>
+                  {selectedDoc.title}
+                </h2>
 
-            <div className="modal-footer">
-              <button type="button" className="google-btn" onClick={() => setSelectedDoc(null)}>
-                Close Preview
-              </button>
-              <button
-                type="button"
-                className="google-btn"
-                style={{ backgroundColor: '#1a73e8', color: '#ffffff', borderColor: '#1a73e8' }}
-                onClick={() => {
-                  alert(`Viewing document: ${selectedDoc.title} (${selectedDoc.file_size || 'PDF'})\nStored at: ${selectedDoc.file_path || 'college repository'}`)
-                }}
-              >
-                Document Details
-              </button>
+                {/* If image notice, display image preview */}
+                {selIsImage && selectedDoc.file_path && (
+                  <div style={{ textAlign: 'center', marginBottom: '16px' }}>
+                    <img
+                      src={`${API_BASE}/documents/${selectedDoc.id}/file`}
+                      alt={selectedDoc.title}
+                      className="modal-doc-image"
+                      onError={(e) => {
+                        (e.target as HTMLElement).style.display = 'none'
+                      }}
+                    />
+                  </div>
+                )}
+
+                {/* If pure text / WhatsApp notice, show styled notice card */}
+                {selIsText && (
+                  <div className="whatsapp-notice-card">
+                    <div className="whatsapp-notice-badge">
+                      <span>💬</span> Official WhatsApp / Campus Announcement
+                    </div>
+                    <div style={{ whiteSpace: 'pre-wrap', fontSize: '14px', lineHeight: 1.6, color: '#14532d' }}>
+                      {selectedDoc.content || selectedDoc.snippet}
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ padding: '12px', background: '#f8f9fa', borderRadius: '6px', marginBottom: '16px', fontSize: '14px', border: '1px solid #ebebeb' }}>
+                  <strong>Matched Passage (IR Snippet):</strong>
+                  <p style={{ marginTop: '6px', color: '#4d5156' }}>
+                    "{renderHighlightedSnippet(selectedDoc.snippet || selectedDoc.title, query)}"
+                  </p>
+                </div>
+
+                <h4 style={{ fontSize: '14px', marginBottom: '8px', color: '#5f6368' }}>
+                  {selIsImage ? 'OCR Extracted Text (Searchable Index Data):' : selIsText ? 'Notice Content:' : 'Document Full Content (Extracted Text):'}
+                </h4>
+                <pre style={{
+                  whiteSpace: 'pre-wrap',
+                  fontFamily: 'monospace',
+                  fontSize: '13px',
+                  background: '#f1f3f4',
+                  padding: '16px',
+                  borderRadius: '6px',
+                  lineHeight: 1.6,
+                  maxHeight: '350px',
+                  overflowY: 'auto'
+                }}>
+                  {selectedDoc.content || selectedDoc.snippet || 'Document indexed successfully. Original file stored safely in college repository.'}
+                </pre>
+              </div>
+
+              <div className="modal-footer">
+                <button type="button" className="google-btn" onClick={() => setSelectedDoc(null)}>
+                  Close Preview
+                </button>
+                {selectedDoc.file_path && (
+                  <button
+                    type="button"
+                    className="google-btn"
+                    style={{ backgroundColor: '#1a73e8', color: '#ffffff', borderColor: '#1a73e8' }}
+                    onClick={() => {
+                      window.open(`${API_BASE}/documents/${selectedDoc.id}/file`, '_blank')
+                    }}
+                  >
+                    {selIsImage ? '🖼️ View Full Image' : '📄 Open Document File'}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )
+      })()}
     </div>
   )
 }

@@ -932,4 +932,114 @@
   background-color: #b3261e;
 }
 
+/* ==================== 10. MULTIMODAL INGESTION & NOTICE VIEWER ==================== */
+.publish-tabs {
+  display: flex;
+  gap: 6px;
+  background: #f1f3f4;
+  padding: 4px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+}
+
+.publish-tab-btn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #5f6368;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.publish-tab-btn.active {
+  background: #ffffff;
+  color: #1a73e8;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.publish-tab-btn:hover:not(.active) {
+  color: #202124;
+}
+
+.doc-tag-pdf {
+  background: #e8f0fe;
+  color: #1967d2;
+  font-weight: 600;
+}
+
+.doc-tag-image {
+  background: #ede9fe;
+  color: #6d28d9;
+  font-weight: 600;
+}
+
+.doc-tag-text {
+  background: #fef3c7;
+  color: #b45309;
+  font-weight: 600;
+}
+
+.doc-tag-sys {
+  background: #f1f3f4;
+  color: #5f6368;
+  font-weight: 600;
+}
+
+.upload-preview-card {
+  margin-top: 10px;
+  padding: 10px;
+  background: #f8f9fa;
+  border: 1px dashed #c2e7ff;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.upload-preview-thumb {
+  width: 54px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid #dadce0;
+}
+
+.whatsapp-notice-card {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-left: 4px solid #22c55e;
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+}
+
+.whatsapp-notice-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #15803d;
+  margin-bottom: 8px;
+}
+
+.modal-doc-image {
+  width: 100%;
+  max-height: 380px;
+  object-fit: contain;
+  background: #0f172a;
+  border-radius: 6px;
+  margin-bottom: 16px;
+}
+
+
 
