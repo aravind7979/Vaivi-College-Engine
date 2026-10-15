@@ -1,0 +1,26 @@
+#Virtual Environment and Python cache
+backend/venv/
+__pycache__/
+*.__pycache__
+
+#Node Modules and Build
+node_modules/
+dist/
+
+# Local SQLite databases and test logs
+*.db
+*.log
+.test.db
+
+# Secrets & Local Assets
+.env
+backend/.env
+*.jpg
+*.jpeg
+*.png
+
+# Local scratch & migration utilities
+backend/check_db.py
+backend/migration.py
+backend/test.py
+package-lock.json

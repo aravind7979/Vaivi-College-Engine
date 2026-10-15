@@ -9,6 +9,7 @@ from .database import engine, Sessionlocal, Base, get_db
 from .security.password import hash_password, verify_password
 from .ingestion.document_processor import extract_text_from_pdfs, tokenize_and_clean, process_college_content
 from .indexing.indexer import global_index
+from .indexing.spellchecker import correct_query
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 from fastapi import FastAPI
@@ -54,7 +55,7 @@ def startup_index_existing_documents():
                     try:
                         file_size_display = f"{round(file_disk_path.stat().st_size / 1024, 1)} KB"
                         if not extracted_text:
-                            extracted_text, detected_type = process_college_content(file_path=file_disk_path)
+                            extracted_text, detected_type, primary_url = process_college_content(file_path=file_disk_path)
                             doc.extracted_content = extracted_text
                             doc.content_type = detected_type
                             db.commit()
@@ -75,6 +76,7 @@ def startup_index_existing_documents():
                     "title": doc.title,
                     "college_code": doc.college_code,
                     "file_path": doc.file_path,
+                    "url": doc.url,
                     "content_type": detected_type,
                     "category": "Circulars",
                     "breadcrumb": f"{doc.college_code} › circulars",
@@ -364,7 +366,6 @@ async def upload_document(
     request: Request = None,
     db: Session = Depends(get_db)
 ):
-
     session_id = request.cookies.get("session_id")
     session = db.query(SessionRecord).filter(SessionRecord.id == session_id).first()
     if not session or session.role != "faculty":
@@ -372,28 +373,31 @@ async def upload_document(
         
     college_code = session.college_code
 
-    college_dir = RAW_DATA_DIR/college_code
+    college_dir = RAW_DATA_DIR / college_code
     college_dir.mkdir(parents=True, exist_ok=True)
 
     relative_path = None
     extracted_text = ""
     detected_type = "text"
+    primary_url = None
 
+    # Case A: File uploaded (PDF, Image, Word, Excel)
     if file and file.filename:
-        file_save_path = college_dir/file.filename
+        file_save_path = college_dir / file.filename
         with open(file_save_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
 
         relative_path = f"raw/{college_code}/{file.filename}"
-        extracted_text, detected_type = process_college_content(file_path=file_save_path)
+        extracted_text, detected_type, primary_url = process_college_content(file_path=file_save_path)
         file_size_display = f"{round(file_save_path.stat().st_size / 1024, 1)} KB"
 
+    # Case B: Raw text / WhatsApp announcement / Google Form link pasted
     elif raw_text and raw_text.strip():
-        extracted_text, detected_type = process_college_content(raw_text=raw_text)
-        file_size_display = "Text Notice"
+        extracted_text, detected_type, primary_url = process_college_content(raw_text=raw_text)
+        file_size_display = "Text Notice" if not primary_url else "Web Link"
 
     else:
-        raise HTTPException(status_code = 400, detail = "Please upload a document file or enter text.")
+        raise HTTPException(status_code=400, detail="Please upload a document file or enter text.")
 
     new_doc = Document(
         title=title.strip() if title.strip() else (file.filename if file else "Campus Announcement"),
@@ -401,6 +405,7 @@ async def upload_document(
         content_type=detected_type,
         extracted_content=extracted_text,
         file_path=relative_path,
+        url=primary_url,
         uploaded_by=session.user_id
     )
 
@@ -422,10 +427,11 @@ async def upload_document(
             "title": new_doc.title,
             "college_code": new_doc.college_code,
             "file_path": new_doc.file_path,
+            "url": new_doc.url,
             "content_type": detected_type,
-            "category": "Circulars",
-            "breadcrumb": f"{new_doc.college_code} > circulars",
-            "snippet": extracted_text[:240] + "..." if extracted_text else new_doc.title,
+            "category": category,
+            "breadcrumb": f"{new_doc.college_code} › {category.lower()}",
+            "snippet": extracted_text[:240] + "..." if extracted_text else "No preview available",
             "content": extracted_text,
             "file_type": file_badge,
             "file_size": file_size_display,
@@ -433,15 +439,17 @@ async def upload_document(
         }
     )
 
-    return{
+    return {
         "message": f"Notice published successfully as {file_badge} for {college_code}!",
-        "document":{
+        "document": {
             "id": new_doc.id,
             "title": new_doc.title,
             "college_code": new_doc.college_code,
-            "file_path": new_doc.file_path
+            "file_path": new_doc.file_path,
+            "url": new_doc.url
         }
     }
+
 
 @app.get("/documents/{doc_id}/file")
 def get_document_file(doc_id: int, request: Request, db: Session = Depends(get_db)):
@@ -478,7 +486,7 @@ def search_documents(q: str, request: Request, db: Session = Depends(get_db)):
 
     query_tokens=tokenize_and_clean(q)
     if not query_tokens:
-        return {"documents": []}
+        return {"query": q, "suggestion": None, "user_college": user_college, "documents": []}
 
     candidate_doc_ids = global_index.search_candidates(query_tokens)
     
@@ -486,8 +494,19 @@ def search_documents(q: str, request: Request, db: Session = Depends(get_db)):
 
     ranked_documents = global_index.rank_documents(query_tokens, isolated_doc_ids)
 
+    vocabulary = global_index.get_vocabulary()
+    suggested_query, corrected_tokens = correct_query(query_tokens, vocabulary)
+    if not ranked_documents and suggested_query:
+        corrected_candidates = global_index.search_candidates(corrected_tokens)
+        corrected_isolated = [
+            doc_id for doc_id in corrected_candidates
+            if global_index.doc_metadata.get(doc_id, {}).get("college_code") == user_college
+        ]
+        ranked_documents = global_index.rank_documents(corrected_tokens, corrected_isolated)
+
     return {
         "query": q,
+        "suggestion": suggested_query,
         "user_college": user_college,
         "documents": ranked_documents
     }

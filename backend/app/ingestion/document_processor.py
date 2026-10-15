@@ -2,11 +2,15 @@ import re
 import io
 import shutil
 import pytesseract
+import docx
+import openpyxl
+import urllib.request
 
 from asyncio import windows_events
 from pathlib import Path
 from pypdf import PdfReader
 from PIL import Image
+from html import unescape
 
 
 
@@ -83,6 +87,7 @@ def extract_text_from_image(image_path: str | Path) -> str:
     except Exception as e:
         print(f"[OCR Error] Failed to extract text from image {image_path}: {e}")
     return ""
+
 def extract_text_from_scanned_pdf(pdf_path: str | Path) -> str:
     full_text  = ""
     try:
@@ -100,36 +105,142 @@ def extract_text_from_scanned_pdf(pdf_path: str | Path) -> str:
         print(f"[OCR Error] Scanned PDF processing failed for {pdf_path}: {e}")
     return full_text.strip()
 
+def extract_text_from_docx(file_path: str | Path) -> str:
+    try:
+        doc = docx.Document(file_path)
+        lines = []
+
+        for p in doc.paragraphs:
+            if p.text.strip():
+                lines.append(p.text.strip())
+
+        for table in doc.tables:
+            for row in table.rows:
+                row_cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                if row_cells:
+                    deduped = []
+                    for c in row_cells:
+                        if not deduped or deduped[-1] != c:
+                            deduped.append(c)
+                    lines.append(" | ".join(deduped))
+
+        return "\n".join(lines).strip()
+    except Exception as e:
+        print(f"[Docx Error] Failed to extract from {file_path}: {e}")
+        return ""
+
+def extract_text_from_xlsx(file_path: str | Path) -> str:
+    try:
+        wb = openpyxl.load_workbook(file_path, data_only = True)
+        lines = []
+
+        for sheet_name in wb.sheetnames:
+            sheet = wb[sheet_name]
+            lines.append(f"[Sheet: {sheet_name}]")
+
+            for row in sheet.iter_rows(values_only = True):
+                row_cells = [str(val).strip() for val in row if val is not None and str(val).strip()]
+                if row_cells:
+                    lines.append(" | ".join(row_cells))
+
+        return "\n".join(lines).strip()
+
+    except Exception as e:
+        print(f"[XLSX Error] Failed to extract from {file_path}: {e}")
+        return ""
+
+URL_REGEX = r'(?:https?://[^\s<>"\'\)]+|www\.[^\s<>"\'\)]+)'
+
+def extract_urls(text: str) -> list[str]:
+    if not text:
+        return []
+
+    raw = re.findall(URL_REGEX, text)
+    return [re.sub(r'[.,:!*]+$', '', u) for u in raw]
+
+def classify_url(url: str) -> tuple[str, str]:
+    u = url.lower()
+    if any(k in u for k in ['forms.gle', 'forms.google.com', 'docs.google.com/forms']):
+        return 'google_form', 'Google Form'
+    elif 'drive.google.com' in u:
+        return 'drive_link', 'Google Drive Link'
+    elif 'docs.google.com' in u:
+        return 'google_doc', 'Google Doc'
+
+    return 'web_link', 'Web Link'
+
+def fetch_url_title(url: str, timeout: float = 2.0) -> str:
+    try:
+        req = urllib.request.Request(url, headers = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            html = response.read(32768).decode("utf-8", errors = "ignore")
+            title_match = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+            return unescape(title_match.group(1)).strip() if title_match else ""
+    except Exception:
+        return ""
+
 def process_college_content(file_path: Path = None, raw_text: str = None) -> tuple[str, str]:
     if raw_text and not file_path:
-        return raw_text.strip(), "text"
+        text = raw_text.strip()
+        found_urls = extract_urls(text)
+        primary_url = found_urls[0] if found_urls else None
+
+        if primary_url and len(text) == len(primary_url):
+            url_type, _ = classify_url(primary_url)
+            page_title = fetch_url_title(primary_url)
+            full_content = f"{page_title}\n{text}" if page_title else text
+            return full_content, url_type, primary_url
+        
+        if primary_url:
+            url_type, _ = classify_url(primary_url)
+            return text, url_type, primary_url
+
+        return text, "text", None
     
     if not file_path:
-        return "", "unknown"
+        return "", "unknown", None
 
     file_path = Path(file_path)
     if not file_path.exists():
-        return "", "unknown"
+        return "", "unknown", None
 
     ext = file_path.suffix.lower()
+    extracted_text = ""
+    detected_type = "unknown"
+
     if ext == ".pdf":
         digital_text = extract_text_from_pdfs(file_path)
 
         if len(digital_text.strip())< 30:
             print(f"[OCR Fallback] Scanned PDF detected for {file_path.name}. Running OCR...")
-            scanned_text = extract_text_from_scanned_pdf(file_path)
-            return scanned_text, "pdf"
+            extracted_text = extract_text_from_scanned_pdf(file_path)
 
-        return digital_text, "pdf"
+        else:
+            extracted_text = digital_text
+        detected_type = ".pdf"
 
     elif ext in [".png", ".jpg", ".jpeg", ".webp"]:
         print(f"[OCR] Processing image: {file_path.name}...")
-        image_text = extract_text_from_image(file_path)
-        return image_text, "image"
+        extracted_text = extract_text_from_image(file_path)
+        detected_type = "image"
 
     elif ext == ".txt":
         with open(file_path, "r", encoding="utf-8") as f:
-            return f.read(), "text"
+            extracted_text = f.read()
+        detected_type = "text"
 
-    return "", "unknown"
+    elif ext in [".docx", ".doc"]:
+        print(f"[DOCX] Processing Word document: {file_path.name}...")
+        extracted_text = extract_text_from_docx(file_path)
+        detected_type = "docx"
+
+    elif ext in [".xlsx", ".xls"]:
+        print(f"[XLSX] Processing Excel spreadsheet: {file_path.name}...")
+        extracted_text = extract_text_from_xlsx(file_path)
+        detected_type = "xlsx"
+
+    doc_urls = extract_urls(extracted_text)
+    primary_url = doc_urls[0] if doc_urls else None
+
+    return extracted_text, detected_type, primary_url
         

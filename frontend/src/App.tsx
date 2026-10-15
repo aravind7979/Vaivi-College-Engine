@@ -50,6 +50,7 @@ export interface DocumentItem {
 
 export interface SearchResponse {
   query: string
+  suggestion?: string | null
   total_results: number
   execution_time_ms: number
   documents: DocumentItem[]
@@ -133,6 +134,7 @@ function App() {
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState<number>(-1)
   const [selectedCategory, setSelectedCategory] = useState<string>('All')
   const [results, setResults] = useState<DocumentItem[]>([])
+  const [searchSuggestion, setSearchSuggestion] = useState<string | null>(null)
   const [loading, setLoading] = useState<boolean>(false)
   const [searchTime, setSearchTime] = useState<number>(0.03)
   const [selectedDoc, setSelectedDoc] = useState<DocumentItem | null>(null)
@@ -555,6 +557,7 @@ function App() {
         const data: SearchResponse = await res.json()
         if (data && Array.isArray(data.documents)) {
           setResults(data.documents)
+          setSearchSuggestion(data.suggestion || null)
           setBackendSource('fastapi')
           setSearchTime(Number(((performance.now() - startTime) / 1000).toFixed(2)))
           setLoading(false)
@@ -1325,6 +1328,34 @@ function App() {
               )}
             </div>
 
+            {/* Google-Style Spell Correction Suggestion Banner */}
+            {searchSuggestion && (
+              <div className="search-suggestion-bar fade-in">
+                <span>Showing results for </span>
+                <strong
+                  className="suggestion-link"
+                  onClick={() => {
+                    setQuery(searchSuggestion)
+                    executeSearch(searchSuggestion)
+                  }}
+                >
+                  {searchSuggestion}
+                </strong>
+                <span style={{ color: '#70757a', marginLeft: '8px' }}>
+                  • Search instead for{' '}
+                  <span
+                    style={{ textDecoration: 'underline', cursor: 'pointer', color: '#1a73e8' }}
+                    onClick={() => {
+                      setSearchSuggestion(null)
+                      executeSearch(query)
+                    }}
+                  >
+                    {query}
+                  </span>
+                </span>
+              </div>
+            )}
+
             {loading ? (
               <div style={{ padding: '40px 0', color: '#5f6368', fontSize: '15px' }}>
                 Searching documents via Information Retrieval Index...
@@ -1345,17 +1376,23 @@ function App() {
                 const displayUrl = doc.url || `campus.edu › ${doc.college_code || 'documents'} › ${(doc.category || 'circulars').toLowerCase()}`
                 const snippetText = doc.snippet || doc.content?.slice(0, 200) || doc.title || 'Document uploaded to campus repository.'
                 const fileType = doc.file_type || (doc.file_path ? doc.file_path.split('.').pop()?.toUpperCase() : 'PDF')
+                const isForm = (doc.content_type === 'google_form') || fileType === 'GOOGLE_FORM' || fileType === 'FORM'
+                const isDrive = (doc.content_type === 'drive_link') || fileType === 'DRIVE_LINK'
+                const isWebLink = (doc.content_type === 'web_link') || fileType === 'WEB_LINK' || fileType === 'LINK'
                 const isImage = (doc.content_type === 'image') || fileType === 'IMAGE' || fileType === 'PNG' || fileType === 'JPG' || fileType === 'JPEG'
                 const isText = (doc.content_type === 'text') || fileType === 'TEXT'
-                const badgeClass = isImage ? 'doc-tag doc-tag-image' : isText ? 'doc-tag doc-tag-text' : 'doc-tag doc-tag-pdf'
-                const badgeLabel = isImage ? '🖼️ IMAGE (OCR)' : isText ? '💬 TEXT NOTICE' : `📄 ${fileType}`
-                const fileSize = doc.file_size || (isText ? 'Text Notice' : 'Document')
+                const isExcel = (doc.content_type === 'xlsx') || fileType === 'XLSX' || fileType === 'XLS'
+                const isDocx = (doc.content_type === 'docx') || fileType === 'DOCX' || fileType === 'DOC'
+
+                const badgeClass = isForm ? 'doc-tag doc-tag-form' : isDrive ? 'doc-tag doc-tag-drive' : isWebLink ? 'doc-tag doc-tag-link' : isImage ? 'doc-tag doc-tag-image' : isText ? 'doc-tag doc-tag-text' : isExcel ? 'doc-tag doc-tag-xlsx' : isDocx ? 'doc-tag doc-tag-docx' : 'doc-tag doc-tag-pdf'
+                const badgeLabel = isForm ? '📝 GOOGLE FORM' : isDrive ? '📁 GOOGLE DRIVE' : isWebLink ? '🌐 WEB LINK' : isImage ? '🖼️ IMAGE (OCR)' : isText ? '💬 TEXT NOTICE' : isExcel ? '📊 EXCEL' : isDocx ? '📝 DOCX' : `📄 ${fileType}`
+                const fileSize = doc.file_size || (isForm ? 'Online Form' : isWebLink ? 'Web Link' : isText ? 'Text Notice' : 'Document')
                 const dept = doc.department || doc.college_code || 'General'
 
                 return (
                   <article key={doc.id} className="result-card fade-in">
                     <div className="result-breadcrumb">
-                      <div className="campus-favicon">🏛️</div>
+                      <div className="campus-favicon">{isForm ? '📝' : isDrive ? '📁' : isWebLink ? '🌐' : '🏛️'}</div>
                       <div>
                         <div className="result-site-title">{siteTitle}</div>
                         <div className="result-url">{displayUrl}</div>
@@ -1384,6 +1421,51 @@ function App() {
                         </span>
                       )}
                     </div>
+
+                    {/* Interactive Direct Action Buttons for All Attached Links & Forms */}
+                    {(() => {
+                      const allText = `${doc.content || ''} ${doc.snippet || ''} ${doc.url || ''}`
+                      const matched = allText.match(/(?:https?:\/\/[^\s<>"'\)]+|www\.[^\s<>"'\)]+)/g) || []
+                      const cleanedUrls = Array.from(new Set(matched.map(u => u.replace(/[.,;!*]+$/, ''))))
+                      if (cleanedUrls.length === 0 && doc.url) {
+                        cleanedUrls.push(doc.url)
+                      }
+                      if (cleanedUrls.length === 0) return null
+
+                      return (
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '10px' }}>
+                          {cleanedUrls.map((u, i) => {
+                            const isGoogleForm = u.includes('forms.gle') || u.includes('forms.google.com') || u.includes('docs.google.com/forms')
+                            const isGoogleDrive = u.includes('drive.google.com')
+                            let domain = ''
+                            try {
+                              domain = new URL(u.startsWith('http') ? u : `https://${u}`).hostname.replace('www.', '')
+                            } catch {
+                              domain = 'Link'
+                            }
+
+                            const btnText = isGoogleForm
+                              ? (cleanedUrls.length > 1 ? `📝 Open Form (${domain}) ↗` : '📝 Open Registration Form ↗')
+                              : isGoogleDrive
+                              ? '📁 Open Google Drive ↗'
+                              : (cleanedUrls.length > 1 ? `🌐 Open ${domain} ↗` : '🌐 Open Attached Link ↗')
+
+                            return (
+                              <a
+                                key={i}
+                                href={u.startsWith('http') ? u : `https://${u}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`result-link-btn ${isGoogleForm ? 'result-link-btn-form' : ''}`}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {btnText}
+                              </a>
+                            )
+                          })}
+                        </div>
+                      )
+                    })()}
 
                     {doc.sub_links && doc.sub_links.length > 0 && (
                       <div className="sublinks-grid">
@@ -1501,10 +1583,10 @@ function App() {
 
                 {publishType === 'file' ? (
                   <div className="auth-field">
-                    <label>Upload Document (PDF / Image / DOC)</label>
+                    <label>Upload Document (PDF / Image / Word / Excel)</label>
                     <input
                       type="file"
-                      accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xlsx,.xls"
                       onChange={handleFileChange}
                       required={!publishFile}
                       style={{ padding: '8px 0' }}
@@ -1606,10 +1688,16 @@ function App() {
       {/* ==================== DOCUMENT DETAIL MODAL ==================== */}
       {selectedDoc && (() => {
         const selFileType = selectedDoc.file_type || (selectedDoc.file_path ? selectedDoc.file_path.split('.').pop()?.toUpperCase() : 'PDF')
+        const selIsForm = (selectedDoc.content_type === 'google_form') || selFileType === 'GOOGLE_FORM' || selFileType === 'FORM'
+        const selIsDrive = (selectedDoc.content_type === 'drive_link') || selFileType === 'DRIVE_LINK'
+        const selIsWebLink = (selectedDoc.content_type === 'web_link') || selFileType === 'WEB_LINK' || selFileType === 'LINK'
         const selIsImage = (selectedDoc.content_type === 'image') || selFileType === 'IMAGE' || selFileType === 'PNG' || selFileType === 'JPG' || selFileType === 'JPEG'
         const selIsText = (selectedDoc.content_type === 'text') || selFileType === 'TEXT'
-        const selBadgeClass = selIsImage ? 'doc-tag doc-tag-image' : selIsText ? 'doc-tag doc-tag-text' : 'doc-tag doc-tag-pdf'
-        const selBadgeLabel = selIsImage ? '🖼️ IMAGE (OCR)' : selIsText ? '💬 TEXT NOTICE' : `📄 ${selFileType}`
+        const selIsExcel = (selectedDoc.content_type === 'xlsx') || selFileType === 'XLSX' || selFileType === 'XLS'
+        const selIsDocx = (selectedDoc.content_type === 'docx') || selFileType === 'DOCX' || selFileType === 'DOC'
+
+        const selBadgeClass = selIsForm ? 'doc-tag doc-tag-form' : selIsDrive ? 'doc-tag doc-tag-drive' : selIsWebLink ? 'doc-tag doc-tag-link' : selIsImage ? 'doc-tag doc-tag-image' : selIsText ? 'doc-tag doc-tag-text' : selIsExcel ? 'doc-tag doc-tag-xlsx' : selIsDocx ? 'doc-tag doc-tag-docx' : 'doc-tag doc-tag-pdf'
+        const selBadgeLabel = selIsForm ? '📝 GOOGLE FORM' : selIsDrive ? '📁 GOOGLE DRIVE' : selIsWebLink ? '🌐 WEB LINK' : selIsImage ? '🖼️ IMAGE (OCR)' : selIsText ? '💬 TEXT NOTICE' : selIsExcel ? '📊 EXCEL' : selIsDocx ? '📝 DOCX' : `📄 ${selFileType}`
 
         return (
           <div className="modal-overlay" onClick={() => setSelectedDoc(null)}>
@@ -1630,6 +1718,55 @@ function App() {
                 <h2 style={{ fontSize: '20px', color: '#202124', marginBottom: '12px' }}>
                   {selectedDoc.title}
                 </h2>
+
+                {/* Attached URL action cards */}
+                {(() => {
+                  const allModalText = `${selectedDoc.content || ''} ${selectedDoc.snippet || ''} ${selectedDoc.url || ''}`
+                  const modalMatches = allModalText.match(/(?:https?:\/\/[^\s<>"'\)]+|www\.[^\s<>"'\)]+)/g) || []
+                  const cleanedModalUrls = Array.from(new Set(modalMatches.map(u => u.replace(/[.,;!*]+$/, ''))))
+                  if (cleanedModalUrls.length === 0 && selectedDoc.url) {
+                    cleanedModalUrls.push(selectedDoc.url)
+                  }
+                  if (cleanedModalUrls.length === 0) return null
+
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '16px' }}>
+                      {cleanedModalUrls.map((u, i) => {
+                        const isModalForm = u.includes('forms.gle') || u.includes('forms.google.com') || u.includes('docs.google.com/forms')
+                        const isModalDrive = u.includes('drive.google.com')
+                        let domain = ''
+                        try {
+                          domain = new URL(u.startsWith('http') ? u : `https://${u}`).hostname.replace('www.', '')
+                        } catch {
+                          domain = 'Link'
+                        }
+
+                        const label = isModalForm
+                          ? `📝 Google Form (${domain})`
+                          : isModalDrive
+                          ? `📁 Google Drive Folder`
+                          : `🌐 Official Portal (${domain})`
+
+                        return (
+                          <div key={i} className="link-action-card">
+                            <div>
+                              <strong style={{ fontSize: '13px', color: '#1e293b' }}>{label}:</strong>
+                              <div className="link-url-text">{u}</div>
+                            </div>
+                            <a
+                              href={u.startsWith('http') ? u : `https://${u}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={`result-link-btn ${isModalForm ? 'result-link-btn-form' : ''}`}
+                            >
+                              {isModalForm ? 'Open Form ↗' : 'Visit Link ↗'}
+                            </a>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )
+                })()}
 
                 {/* If image notice, display image preview */}
                 {selIsImage && selectedDoc.file_path && (

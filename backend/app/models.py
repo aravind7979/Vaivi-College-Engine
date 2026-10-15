@@ -52,6 +52,7 @@ class Document(Base):
     content_type = Column(String(50), default = "pdf")
     extracted_content = Column(Text, nullable = False)
     file_path = Column(String(500), nullable=True)
+    url = Column(String(1000), nullable = True)
     uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     

@@ -34,6 +34,9 @@ class InvertedIndex:
         
         return list(matched_doc_ids)
 
+    def get_vocabulary(self) -> set[str]:
+        return set(self.index.keys())
+
     def compute_idf(self, term: str) -> float:
         total_docs = len(self.doc_metadata)
         if total_docs == 0:
@@ -102,3 +105,4 @@ class InvertedIndex:
                 self.doc_lengths = {int(k): v for k, v in data.get("doc_lengths", {}).items()}
 
 global_index = InvertedIndex()
+
