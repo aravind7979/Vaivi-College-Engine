@@ -10,13 +10,16 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@c4
+        uses: actions/checkout@v4
 
       - name: Set up pythonn
-        uses: action/setup-python@v5
+        uses: actions/setup-python@v5
         with:
           python-version: "3.10"
 
