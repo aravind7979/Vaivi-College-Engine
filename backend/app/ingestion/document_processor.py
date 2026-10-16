@@ -6,7 +6,6 @@ import docx
 import openpyxl
 import urllib.request
 
-from asyncio import windows_events
 from pathlib import Path
 from pypdf import PdfReader
 from PIL import Image

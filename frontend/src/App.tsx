@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react'
 import './App.css'
 
-// Dynamically match current host (localhost or 127.0.0.1) so cookies are never blocked by SameSite rules
-const API_BASE = typeof window !== 'undefined' && window.location.hostname ? `http://${window.location.hostname}:8000` : 'http://localhost:8000'
+// Dynamically match custom API base from env (for Vercel production), or current host for local development
+const API_BASE = (import.meta as any).env?.VITE_API_BASE_URL ||
+  (typeof window !== 'undefined' && window.location.hostname ? `http://${window.location.hostname}:8000` : 'http://localhost:8000')
 
 // ==================== TYPES & INTERFACES ====================
 export interface User {

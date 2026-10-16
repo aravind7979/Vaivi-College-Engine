@@ -22,9 +22,12 @@ from pathlib import Path
 
 app = FastAPI()
 
+is_prod = os.getenv("ENVIRONMENT", "development") == "production"
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_headers=["*"],
     allow_methods=["*"],
     allow_credentials=True,
@@ -184,8 +187,8 @@ def login(login_data: LoginRequest, response: Response, db: Session = Depends(ge
         key="session_id", 
         value=session_token,
         httponly=True,
-        samesite="lax",
-        secure=False,
+        samesite="none" if is_prod else "lax",
+        secure=True if is_prod else False,
         max_age=7*24*3600
     )
 
@@ -289,7 +292,8 @@ def admin_login(data: AdminLoginRequest, response: Response, db: Session= Depend
         key="session_id",
         value=session_token,
         httponly=True,
-        samesite="lax",
+        samesite="none" if is_prod else "lax",
+        secure=True if is_prod else False,
         max_age=86400
     )
 
