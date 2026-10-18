@@ -3,11 +3,20 @@ import './App.css'
 
 // Dynamically match custom API base from env (or relative /api on Vercel), or localhost for development
 const getInitialApiBase = () => {
-  const envBase = (import.meta as any).env?.VITE_API_BASE_URL
-  if (envBase) return String(envBase).trim().replace(/\/+$/, '')
-  if (typeof window !== 'undefined' && window.location.hostname.endsWith('vercel.app')) {
+  // If running on an HTTPS origin (like Vercel), ALWAYS use the relative /api proxy
+  // unless an explicit https:// API domain is provided. This completely eliminates Mixed Content blocks!
+  if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
+    const envBase = (import.meta as any).env?.VITE_API_BASE_URL
+    if (envBase && String(envBase).trim().startsWith('https://')) {
+      return String(envBase).trim().replace(/\/+$/, '')
+    }
     return '/api'
   }
+
+  // Local development fallback
+  const envBase = (import.meta as any).env?.VITE_API_BASE_URL
+  if (envBase) return String(envBase).trim().replace(/\/+$/, '')
+
   return typeof window !== 'undefined' && window.location.hostname ? `http://${window.location.hostname}:8000` : 'http://localhost:8000'
 }
 
