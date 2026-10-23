@@ -1148,5 +1148,162 @@
   color: #1557b0;
 }
 
+/* ==================== 12. EMAIL OTP VERIFICATION & PASSWORD TOGGLE ==================== */
+.email-input-group {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.email-input-group input {
+  flex: 1;
+}
+
+.verify-email-btn {
+  height: 48px;
+  padding: 0 16px;
+  background-color: #1a73e8;
+  color: #ffffff;
+  border: 1px solid #1a73e8;
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.verify-email-btn:hover:not(:disabled) {
+  background-color: #1557b0;
+  border-color: #1557b0;
+}
+
+.verify-email-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.verify-email-btn.verified {
+  background-color: #e6f4ea !important;
+  color: #137333 !important;
+  border-color: #34a853 !important;
+  cursor: default;
+}
+
+.otp-verification-section {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 16px;
+  margin-top: 10px;
+}
+
+.otp-message-banner {
+  font-size: 13px;
+  color: #0f5132;
+  background-color: #d1e7dd;
+  border: 1px solid #badbcc;
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  line-height: 1.5;
+}
+
+.otp-boxes-container {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  margin: 14px 0;
+}
+
+.otp-digit-box {
+  width: 44px;
+  height: 52px;
+  text-align: center;
+  font-size: 22px;
+  font-weight: 700;
+  font-family: 'Courier New', Courier, monospace;
+  border: 2px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1e293b;
+  transition: all 0.2s ease;
+  box-sizing: border-box;
+}
+
+.otp-digit-box:focus {
+  border-color: #1a73e8;
+  box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.2);
+  outline: none;
+}
+
+.otp-actions-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.otp-confirm-btn {
+  height: 38px;
+  padding: 0 18px;
+  background-color: #1a73e8;
+  color: #ffffff;
+  border: none;
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.otp-confirm-btn:hover:not(:disabled) {
+  background-color: #1557b0;
+}
+
+.otp-resend-link {
+  font-size: 12px;
+  color: #1a73e8;
+  cursor: pointer;
+  font-weight: 500;
+  text-decoration: underline;
+}
+
+.otp-resend-link:hover {
+  color: #1557b0;
+}
+
+.password-input-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-input-wrapper input {
+  padding-right: 70px !important;
+}
+
+.pwd-toggle-btn {
+  position: absolute;
+  right: 8px;
+  background: #f1f3f4;
+  border: 1px solid #dadce0;
+  color: #3c4043;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 6px 10px;
+  border-radius: 4px;
+  transition: all 0.15s ease;
+}
+
+.pwd-toggle-btn:hover {
+  background-color: #e8eaed;
+  color: #202124;
+}
+
 
 

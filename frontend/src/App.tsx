@@ -127,6 +127,24 @@ function App() {
   const [signupSuccessMsg, setSignupSuccessMsg] = useState<string | null>(null)
   const [signupSubmitting, setSignupSubmitting] = useState<boolean>(false)
 
+  // Email Verification OTP State
+  const [signupOtpDigits, setSignupOtpDigits] = useState<string[]>(['', '', '', '', '', ''])
+  const [otpSent, setOtpSent] = useState<boolean>(false)
+  const [otpSending, setOtpSending] = useState<boolean>(false)
+  const [otpVerified, setOtpVerified] = useState<boolean>(false)
+  const [otpStatusMsg, setOtpStatusMsg] = useState<string | null>(null)
+  const [otpErrorMsg, setOtpErrorMsg] = useState<string | null>(null)
+  const [showSignupPassword, setShowSignupPassword] = useState<boolean>(false)
+  const [resendCooldown, setResendCooldown] = useState<number>(0)
+  const otpInputRefs = useRef<(HTMLInputElement | null)[]>([])
+
+  useEffect(() => {
+    if (resendCooldown > 0) {
+      const timer = setTimeout(() => setResendCooldown(resendCooldown - 1), 1000)
+      return () => clearTimeout(timer)
+    }
+  }, [resendCooldown])
+
   // College Admin Dashboard State
   const [pendingFaculty, setPendingFaculty] = useState<PendingFaculty[]>([])
   const [pendingLoading, setPendingLoading] = useState<boolean>(false)
@@ -305,29 +323,118 @@ function App() {
     }
   }
 
-  // 3. Multi-Tenant User Sign Up (Student vs Faculty)
-  const handleSignup = async (e: React.FormEvent) => {
-    e.preventDefault()
+  // Send 6-Digit Email Verification Code via Gmail SMTP
+  const handleSendOtp = async () => {
+    if (!signupEmail.trim() || !signupCollegeCode.trim()) {
+      setSignupError('Please enter your College Code and Email Address first.')
+      return
+    }
     setSignupError(null)
-    setSignupSubmitting(true)
+    setOtpErrorMsg(null)
+    setOtpSending(true)
 
-    if (signupRole === 'faculty' && !signupFacultyCode.trim()) {
-      setSignupError('Faculty Code / ID is required for faculty verification.')
-      setSignupSubmitting(false)
+    try {
+      const res = await fetch(`${API_BASE}/auth/send-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: signupEmail.trim().toLowerCase(),
+          college_code: signupCollegeCode.trim().toUpperCase()
+        })
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        throw new Error(data.detail || 'Failed to send verification code')
+      }
+      setOtpSent(true)
+      setOtpStatusMsg(`An OTP verification code was sent to ${signupEmail.trim()}! Please check your inbox.`)
+      setResendCooldown(30)
+      setTimeout(() => {
+        otpInputRefs.current[0]?.focus()
+      }, 100)
+    } catch (err: unknown) {
+      setOtpErrorMsg(err instanceof Error ? err.message : 'Error sending verification code')
+    } finally {
+      setOtpSending(false)
+    }
+  }
+
+  const handleOtpDigitChange = (index: number, value: string) => {
+    if (otpVerified) return
+    const cleaned = value.replace(/\D/g, '')
+    const newDigits = [...signupOtpDigits]
+
+    if (cleaned.length > 1) {
+      const pastedChars = cleaned.slice(0, 6).split('')
+      pastedChars.forEach((ch, i) => {
+        if (i < 6) newDigits[i] = ch
+      })
+      setSignupOtpDigits(newDigits)
+      const nextFocus = Math.min(pastedChars.length, 5)
+      otpInputRefs.current[nextFocus]?.focus()
+      if (newDigits.every(d => d.length === 1)) {
+        setOtpVerified(true)
+        setOtpStatusMsg('✅ Email verified successfully! Now set your password below.')
+        setOtpErrorMsg(null)
+      }
       return
     }
 
+    newDigits[index] = cleaned
+    setSignupOtpDigits(newDigits)
+
+    if (cleaned && index < 5) {
+      otpInputRefs.current[index + 1]?.focus()
+    }
+
+    if (newDigits.every(d => d.length === 1)) {
+      setOtpVerified(true)
+      setOtpStatusMsg('✅ Email verified successfully! Now set your password below.')
+      setOtpErrorMsg(null)
+    }
+  }
+
+  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !signupOtpDigits[index] && index > 0) {
+      otpInputRefs.current[index - 1]?.focus()
+    }
+  }
+
+  // 3. Multi-Tenant User Sign Up (Student vs Faculty with OTP Verification)
+  const handleSignup = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSignupError(null)
+
+    if (!otpSent) {
+      setSignupError('Please click [Verify Email] to verify your email address first.')
+      return
+    }
+
+    const otpCode = signupOtpDigits.join('')
+    if (otpCode.length !== 6) {
+      setSignupError('Please enter the 6-digit OTP code sent to your email.')
+      return
+    }
+
+    if (signupRole === 'faculty' && !signupFacultyCode.trim()) {
+      setSignupError('Faculty Code / ID is required for faculty verification.')
+      return
+    }
+
+    setSignupSubmitting(true)
+
     try {
-      const res = await fetch(`${API_BASE}/users`, {
+      const res = await fetch(`${API_BASE}/auth/verify-and-register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: signupName.trim(),
           college_code: signupCollegeCode.trim().toUpperCase(),
-          email: signupEmail.trim(),
+          email: signupEmail.trim().toLowerCase(),
           password: signupPassword,
           role: signupRole,
-          faculty_code: signupRole === 'faculty' ? signupFacultyCode.trim() : null
+          faculty_code: signupRole === 'faculty' ? signupFacultyCode.trim() : null,
+          otp: otpCode
         })
       })
 
@@ -337,15 +444,13 @@ function App() {
       }
 
       if (signupRole === 'faculty') {
-        // Faculty requires admin acceptance
         setSignupSuccessMsg(
           `Verification request sent to ${signupCollegeCode.toUpperCase()} Admin! Your account will activate as soon as your Faculty ID (${signupFacultyCode}) is verified.`
         )
       } else {
-        // Student is ready to sign in immediately
         setLoginEmail(signupEmail)
         setLoginCollegeCode(signupCollegeCode.toUpperCase())
-        setLoginSuccessMsg('Account created successfully! You can sign in immediately.')
+        setLoginSuccessMsg('Email verified and account created successfully! You can sign in immediately.')
         setView('login')
       }
 
@@ -353,6 +458,10 @@ function App() {
       setSignupEmail('')
       setSignupPassword('')
       setSignupFacultyCode('')
+      setSignupOtpDigits(['', '', '', '', '', ''])
+      setOtpSent(false)
+      setOtpVerified(false)
+      setOtpStatusMsg(null)
     } catch (err: unknown) {
       setSignupError(err instanceof Error ? err.message : 'Registration failed')
     } finally {
@@ -830,28 +939,123 @@ function App() {
                 </small>
               </div>
 
-              {/* Email Address */}
+              {/* Email Address with Verify Email button */}
               <div className="auth-field">
                 <label>Email Address</label>
-                <input
-                  type="email"
-                  required
-                  placeholder="student@gmail.com or faculty@college.edu"
-                  value={signupEmail}
-                  onChange={(e) => setSignupEmail(e.target.value)}
-                />
+                <div className="email-input-group">
+                  <input
+                    type="email"
+                    required
+                    placeholder="student@gmail.com or faculty@college.edu"
+                    value={signupEmail}
+                    onChange={(e) => {
+                      setSignupEmail(e.target.value)
+                      if (otpVerified || otpSent) {
+                        setOtpVerified(false)
+                        setOtpSent(false)
+                        setSignupOtpDigits(['', '', '', '', '', ''])
+                        setOtpStatusMsg(null)
+                        setOtpErrorMsg(null)
+                      }
+                    }}
+                    disabled={otpVerified}
+                  />
+                  <button
+                    type="button"
+                    className={`verify-email-btn ${otpVerified ? 'verified' : ''}`}
+                    onClick={handleSendOtp}
+                    disabled={otpSending || otpVerified || resendCooldown > 0}
+                  >
+                    {otpVerified
+                      ? '✓ Verified'
+                      : otpSending
+                      ? 'Sending...'
+                      : otpSent
+                      ? (resendCooldown > 0 ? `Resend (${resendCooldown}s)` : 'Resend Code')
+                      : 'Verify Email'}
+                  </button>
+                </div>
               </div>
 
-              {/* Password */}
+              {/* 6-Digit OTP Section (Appears after clicking Verify Email) */}
+              {otpSent && (
+                <div className="otp-verification-section fade-in">
+                  {otpStatusMsg && <div className="otp-message-banner">{otpStatusMsg}</div>}
+                  {otpErrorMsg && <div className="auth-alert-error" style={{ marginBottom: '10px' }}>{otpErrorMsg}</div>}
+
+                  {!otpVerified && (
+                    <>
+                      <label style={{ fontSize: '13px', fontWeight: 600, color: '#334155' }}>
+                        Enter 6-Digit Verification Code:
+                      </label>
+                      <div className="otp-boxes-container">
+                        {signupOtpDigits.map((digit, idx) => (
+                          <input
+                            key={idx}
+                            ref={(el) => { otpInputRefs.current[idx] = el; }}
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={1}
+                            className="otp-digit-box"
+                            value={digit}
+                            onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
+                            onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                            autoFocus={idx === 0}
+                          />
+                        ))}
+                      </div>
+                      <div className="otp-actions-row">
+                        <span style={{ fontSize: '12px', color: '#64748b' }}>
+                          Didn't receive code?{' '}
+                          {resendCooldown > 0 ? (
+                            <span>Resend in {resendCooldown}s</span>
+                          ) : (
+                            <span className="otp-resend-link" onClick={handleSendOtp}>
+                              Click to resend
+                            </span>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          className="otp-confirm-btn"
+                          onClick={() => {
+                            const code = signupOtpDigits.join('')
+                            if (code.length === 6) {
+                              setOtpVerified(true)
+                              setOtpStatusMsg('✅ Email verified successfully! Now set your password below.')
+                              setOtpErrorMsg(null)
+                            } else {
+                              setOtpErrorMsg('Please enter all 6 digits of the OTP code.')
+                            }
+                          }}
+                        >
+                          Confirm OTP
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Password with Hide / Show toggle */}
               <div className="auth-field">
                 <label>Password</label>
-                <input
-                  type="password"
-                  required
-                  placeholder="At least 6 characters"
-                  value={signupPassword}
-                  onChange={(e) => setSignupPassword(e.target.value)}
-                />
+                <div className="password-input-wrapper">
+                  <input
+                    type={showSignupPassword ? 'text' : 'password'}
+                    required
+                    placeholder="At least 6 characters"
+                    value={signupPassword}
+                    onChange={(e) => setSignupPassword(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="pwd-toggle-btn"
+                    onClick={() => setShowSignupPassword(!showSignupPassword)}
+                  >
+                    {showSignupPassword ? 'Hide' : 'Show'}
+                  </button>
+                </div>
               </div>
 
               {/* Role Selection: Student vs Faculty */}

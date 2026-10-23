@@ -4,9 +4,10 @@ import bcrypt
 import secrets
 import shutil
 
-from .models import User, SessionRecord, College, Document
+from .models import User, SessionRecord, College, Document, EmailVerification
 from .database import engine, Sessionlocal, Base, get_db
 from .security.password import hash_password, verify_password
+from .security.email_service import send_otp_email
 from .ingestion.document_processor import extract_text_from_pdfs, tokenize_and_clean, process_college_content
 from .indexing.indexer import global_index
 from .indexing.spellchecker import correct_query
@@ -15,8 +16,7 @@ from datetime import datetime, timedelta
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from fastapi import Depends, HTTPException, Response, Request, Query
-from fastapi import UploadFile, File, Form
+from fastapi import Depends, HTTPException, Response, Request, Query, UploadFile, File, Form, BackgroundTasks
 from pydantic import BaseModel
 from pathlib import Path
 
@@ -96,23 +96,69 @@ def startup_index_existing_documents():
     finally:
         db.close()
 
-class UserCreate(BaseModel):
+class SendOtpRequest(BaseModel):
+    email: str
+    college_code: str
+
+@app.post("/auth/send-otp")
+def send_otp(data: SendOtpRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    email = data.email.strip().lower()
+    college_code = data.college_code.strip().upper()
+
+    college = db.query(College).filter(College.college_code == college_code).first()
+    if not college:
+        raise HTTPException(status_code=400, detail="Invalid college code, College not registered")
+
+    existing = db.query(User).filter(User.college_code == college_code, User.email == email).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered in this college.")
+
+    otp = f"{secrets.randbelow(900000) + 100000}"
+    expiry = datetime.utcnow() + timedelta(minutes=10)
+
+    db.query(EmailVerification).filter(EmailVerification.email == email, EmailVerification.college_code == college_code).delete()
+
+    verification = EmailVerification(email=email, college_code=college_code, otp_code=otp, expires_at=expiry)
+    db.add(verification)
+    db.commit()
+
+    background_tasks.add_task(send_otp_email, email, otp, college_code)
+
+    return {
+        "message": "Verification code sent to your email.", "email": email
+    }
+
+class UserRegisterWithOtp(BaseModel):
     name: str
     college_code: str
     email: str
     password: str
     role: str
     faculty_code: str | None = None
+    otp: str
 
-@app.post("/users")
-def create_user(user_data: UserCreate, db: Session = Depends(get_db)):
-    college = db.query(College).filter(College.college_code == user_data.college_code).first()
-    if not college:
-        raise HTTPException(status_code=400, detail="Invalid college code. College not registered.")
-    existing_user = db.query(User).filter(User.college_code == user_data.college_code, User.email == user_data.email).first()
-    if existing_user:
-        raise HTTPException(status_code=400, detail= "Email already registered in this college.")
-    
+@app.post("/auth/verify-and-register")
+def verify_and_register(user_data: UserRegisterWithOtp, db: Session = Depends(get_db)):
+    email = user_data.email.strip().lower()
+    college_code = user_data.college_code.strip().upper()
+    otp = user_data.otp.strip()
+
+    record = db.query(EmailVerification).filter(
+        EmailVerification.email == email,
+        EmailVerification.college_code == college_code,
+        EmailVerification.otp_code == otp
+    ).first()
+
+    if not record:
+        raise HTTPException(status_code=400, detail="Invalid verification code. Please check and try again.")
+
+    if record.expires_at < datetime.utcnow():
+        db.delete(record)
+        db.commit()
+        raise HTTPException(status_code=400, detail="Verification code has expired. Please request a new code.")
+
+    db.delete(record)
+
     status = "approved"
     if user_data.role == "faculty":
         if not user_data.faculty_code:
@@ -120,22 +166,21 @@ def create_user(user_data: UserCreate, db: Session = Depends(get_db)):
         status = "pending"
 
     new_user = User(
-        name = user_data.name,
-        college_code=user_data.college_code,
-        email = user_data.email,
-        password_hash = hash_password(user_data.password),
+        name=user_data.name.strip(),
+        college_code=college_code,
+        email=email,
+        password_hash=hash_password(user_data.password),
         role=user_data.role,
-        faculty_code=user_data.faculty_code,
+        faculty_code=user_data.faculty_code.strip() if user_data.faculty_code else None,
         status=status
     )
-
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
 
-    return{
-        "message": "User registered successfully" if status == "approved" else "Verification request sent to College Admin.",
-        "user":{
+    return {
+        "message": "Email verified! User registered successfully." if status == "approved" else "Email verified! Verification request sent to College Admin.",
+        "user": {
             "id": new_user.id,
             "name": new_user.name,
             "college_code": new_user.college_code,
@@ -144,6 +189,7 @@ def create_user(user_data: UserCreate, db: Session = Depends(get_db)):
             "status": new_user.status
         }
     }
+
 
 @app.get('/users')
 def get_users(db: Session = Depends(get_db)):
