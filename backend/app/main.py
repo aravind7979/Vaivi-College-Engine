@@ -41,6 +41,92 @@ def msg():
 
 Base.metadata.create_all(bind=engine)
 
+CANONICAL_CATEGORIES = [
+    "ALL",
+    "OFFICIAL CIRCULARS",
+    "ACADEMICS",
+    "TIMETABLES",
+    "TRAINING & PLACEMENTS",
+    "EVENTS & OPPORTUNITIES"
+]
+
+CATEGORY_MIGRATION_MAP = {
+    "ALL": "ALL",
+    "OFFICIAL CIRCULARS": "OFFICIAL CIRCULARS",
+    "ACADEMICS": "ACADEMICS",
+    "TIMETABLES": "TIMETABLES",
+    "TRAINING & PLACEMENTS": "TRAINING & PLACEMENTS",
+    "EVENTS & OPPORTUNITIES": "EVENTS & OPPORTUNITIES",
+}
+
+CATEGORY_ANCHORS = {
+    "TIMETABLES": [
+        "timetable", "time table", "schedule", "datesheet", "date sheet", "shift", "mid exam", "mid examination", "semester exam", "lab exam", "practical exam", "internal", "external"
+    ],
+    "TRAINING & PLACEMENTS": [
+        "placement", "placements", "recruit", "interview", "shortlist",
+        "shortlisted", "drive", "tcs", "infosys", "wipro", "cognizant", "capgemini",
+        "virtusa", "smart interviews", "crt", "package", "lpa", "resume", "stipend",
+        "intern", "internship", "codevita", "assessment"
+    ],
+    "ACADEMICS": [
+         "syllabus", "curriculum", "regulation", "regulations", "r18", "r20", "r22", "r23",
+        "credit", "credits", "attendance", "condonation", "detention", "detained",
+        "course structure", "unit 1", "unit 2", "unit 3", "unit 4", "unit 5", "outcomes"
+    ],
+    "EVENTS & OPPORTUNITIES": [
+        "hackathon", "sih", "smart india hackathon", "fest", "symposium", "workshop",
+        "conference", "seminar", "webinar", "cultural", "sports", "cricket", "nss",
+        "club", "competition", "prize", "celebration", "annual day"
+    ],
+    "OFFICIAL CIRCULARS": [
+        "circular", "notice", "holiday", "dasara", "sankranti", "diwali", "reopening",
+        "fee", "tuition", "bus", "transport", "hostel", "principal", "admin", "office",
+        "order", "notification"
+    ]
+}
+
+def normalize_category(cat: str) -> str:
+    if not cat:
+        return "OFFICIAL CIRCULARS"
+    upper = cat.strip().upper()
+    return CATEGORY_MIGRATION_MAP.get(upper, "OFFICIAL CIRCULARS")
+
+def detect_categories(title: str, text: str, primary_choice: str = None) -> list[str]:
+    categories = set()
+    if primary_choice:
+        norm_primary = normalize_category(primary_choice)
+        if norm_primary != "ALL":
+            categories.add(norm_primary)
+
+    content_lower = f"{text or ''}".lower()
+    title_lower = f"{title or ''}".lower()
+
+    for cat_name, anchors in CATEGORY_ANCHORS.items():
+        score = 0
+        for anchor in anchors:
+            if anchor in title_lower:
+                score += 3
+            elif anchor in content_lower:
+                score += 1
+
+        if score >= 2:
+            categories.add(cat_name)
+
+    if not categories:
+        categories.add("OFFICIAL CIRCULARS")
+
+    return list(categories)
+
+def get_doc_categories(metadata: dict) -> list[str]:
+    cats = metadata.get("categories")
+    if cats and isinstance(cats, list) and len(cats) > 0:
+        return [normalize_category(c) for c in cats]
+    single = metadata.get("category")
+    if single:
+        return [normalize_category(single)]
+    return ["OFFICIAL CIRCULARS"]
+
 @app.on_event("startup")
 def startup_index_existing_documents():
     db = Sessionlocal()
@@ -71,6 +157,9 @@ def startup_index_existing_documents():
 
             file_badge = detected_type.upper()
 
+            detected_cats = detect_categories(doc.title, extracted_text)
+            norm_cat = detected_cats[0] if detected_cats else "OFFICIAL CIRCULARS"
+
             global_index.add_document(
                 doc_id=doc.id,
                 terms=all_tokens,
@@ -81,13 +170,15 @@ def startup_index_existing_documents():
                     "file_path": doc.file_path,
                     "url": doc.url,
                     "content_type": detected_type,
-                    "category": "Circulars",
-                    "breadcrumb": f"{doc.college_code} › circulars",
+                    "category": norm_cat,
+                    "categories": detected_cats,
+                    "breadcrumb": f"{doc.college_code} › {norm_cat.lower()}",
                     "snippet": extracted_text[:240] + "..." if extracted_text else doc.title,
                     "content": extracted_text,
                     "file_type": file_badge,
                     "file_size": file_size_display,
-                    "department": doc.college_code
+                    "department": doc.college_code,
+                    "updated_date": doc.created_at.strftime("%b %d, %Y") if doc.created_at else "Recent"
                 }
             )
 
@@ -469,6 +560,9 @@ async def upload_document(
 
     file_badge = detected_type.upper()
 
+    norm_cat = normalize_category(category)
+    detected_cats = detect_categories(new_doc.title, extracted_text, primary_choice=norm_cat)
+
     global_index.add_document(
         doc_id=new_doc.id,
         terms=all_tokens,
@@ -479,13 +573,15 @@ async def upload_document(
             "file_path": new_doc.file_path,
             "url": new_doc.url,
             "content_type": detected_type,
-            "category": category,
-            "breadcrumb": f"{new_doc.college_code} › {category.lower()}",
+            "category": norm_cat,
+            "categories": detected_cats,
+            "breadcrumb": f"{new_doc.college_code} › {norm_cat.lower()}",
             "snippet": extracted_text[:240] + "..." if extracted_text else "No preview available",
             "content": extracted_text,
             "file_type": file_badge,
             "file_size": file_size_display,
-            "department": new_doc.college_code
+            "department": new_doc.college_code,
+            "updated_date": new_doc.created_at.strftime("%b %d, %Y") if new_doc.created_at else "Recent"
         }
     )
 
@@ -525,7 +621,12 @@ def get_document_file(doc_id: int, request: Request, db: Session = Depends(get_d
     return FileResponse(disk_path)
 
 @app.get("/search")
-def search_documents(q: str, request: Request, db: Session = Depends(get_db)):
+def search_documents(
+    q: str = "",
+    category: str = Query("ALL", description="Category filter"),
+    request: Request = None,
+    db: Session = Depends(get_db)
+):
     session_id = request.cookies.get("session_id")
     session = db.query(SessionRecord).filter(SessionRecord.id == session_id).first()
 
@@ -533,30 +634,101 @@ def search_documents(q: str, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Please sign in to continue your search.")
 
     user_college = session.college_code
+    norm_target = normalize_category(category)
 
-    query_tokens=tokenize_and_clean(q)
+    query_tokens = tokenize_and_clean(q)
     if not query_tokens:
-        return {"query": q, "suggestion": None, "user_college": user_college, "documents": []}
+        return {"query": q, "category": category, "suggestion": None, "user_college": user_college, "documents": []}
 
     candidate_doc_ids = global_index.search_candidates(query_tokens)
-    
-    isolated_doc_ids = [ doc_id for doc_id in candidate_doc_ids if global_index.doc_metadata.get(doc_id, {}).get("college_code") == user_college]
+
+    isolated_doc_ids = []
+    for doc_id in candidate_doc_ids:
+        meta = global_index.doc_metadata.get(doc_id, {})
+        if meta.get("college_code") == user_college:
+            doc_cats = get_doc_categories(meta)
+            if norm_target == "ALL" or norm_target in doc_cats:
+                isolated_doc_ids.append(doc_id)
 
     ranked_documents = global_index.rank_documents(query_tokens, isolated_doc_ids)
 
+    # Spellchecker fallback
     vocabulary = global_index.get_vocabulary()
     suggested_query, corrected_tokens = correct_query(query_tokens, vocabulary)
     if not ranked_documents and suggested_query:
         corrected_candidates = global_index.search_candidates(corrected_tokens)
-        corrected_isolated = [
-            doc_id for doc_id in corrected_candidates
-            if global_index.doc_metadata.get(doc_id, {}).get("college_code") == user_college
-        ]
+        corrected_isolated = []
+        for doc_id in corrected_candidates:
+            meta = global_index.doc_metadata.get(doc_id, {})
+            if meta.get("college_code") == user_college:
+                doc_cats = get_doc_categories(meta)
+                if norm_target == "ALL" or norm_target in doc_cats:
+                    corrected_isolated.append(doc_id)
         ranked_documents = global_index.rank_documents(corrected_tokens, corrected_isolated)
 
     return {
         "query": q,
+        "category": category,
         "suggestion": suggested_query,
         "user_college": user_college,
         "documents": ranked_documents
+    }
+
+
+@app.get("/documents/latest")
+def get_latest_documents(
+    category: str = Query("ALL", description="Category filter"),
+    limit: int = Query(7, ge=1, le=20),
+    request: Request = None,
+    db: Session = Depends(get_db)
+):
+    session_id = request.cookies.get("session_id")
+    session = db.query(SessionRecord).filter(SessionRecord.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=401, detail="Please sign in to view documents.")
+
+    user_college = session.college_code
+    norm_target = normalize_category(category)
+
+    # Query latest documents strictly for user's college (newest to oldest)
+    docs = db.query(Document).filter(
+        Document.college_code == user_college
+    ).order_by(Document.created_at.desc()).all()
+
+    results = []
+    for doc in docs:
+        meta = global_index.doc_metadata.get(doc.id)
+        if not meta:
+            detected_cats = detect_categories(doc.title, doc.extracted_content or "")
+            norm_cat = detected_cats[0] if detected_cats else "OFFICIAL CIRCULARS"
+            file_badge = (doc.content_type or "pdf").upper()
+            meta = {
+                "id": doc.id,
+                "title": doc.title,
+                "college_code": doc.college_code,
+                "file_path": doc.file_path,
+                "url": doc.url,
+                "content_type": doc.content_type,
+                "category": norm_cat,
+                "categories": detected_cats,
+                "breadcrumb": f"{doc.college_code} › {norm_cat.lower()}",
+                "snippet": (doc.extracted_content[:240] + "...") if doc.extracted_content else doc.title,
+                "content": doc.extracted_content or "",
+                "file_type": file_badge,
+                "file_size": "Document",
+                "department": doc.college_code,
+                "updated_date": doc.created_at.strftime("%b %d, %Y") if doc.created_at else "Recent"
+            }
+
+        doc_cats = get_doc_categories(meta)
+        if norm_target == "ALL" or norm_target in doc_cats:
+            results.append(meta)
+            if len(results) >= limit:
+                break
+
+    return {
+        "category": category,
+        "user_college": user_college,
+        "count": len(results),
+        "documents": results
     }

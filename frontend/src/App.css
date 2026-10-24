@@ -352,10 +352,19 @@
 /* Category Tabs */
 .category-tabs {
   display: flex;
-  gap: 24px;
+  gap: 20px;
   margin-top: 14px;
   padding-left: 140px;
-  font-size: 14px;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.3px;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+
+.category-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .category-tab {

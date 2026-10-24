@@ -101,6 +101,15 @@ const roundFileSize = (bytes: number): string => {
 
 type ViewState = 'home' | 'results' | 'login' | 'signup' | 'admin'
 
+const CANONICAL_TABS = [
+  'ALL',
+  'OFFICIAL CIRCULARS',
+  'ACADEMICS',
+  'TIMETABLES',
+  'TRAINING & PLACEMENTS',
+  'EVENTS & OPPORTUNITIES'
+] as const
+
 function App() {
   // ==================== NAVIGATION & AUTH STATE ====================
   const [view, setView] = useState<ViewState>('home')
@@ -155,7 +164,7 @@ function App() {
   const [showPublishModal, setShowPublishModal] = useState<boolean>(false)
   const [publishType, setPublishType] = useState<'file' | 'text'>('file')
   const [publishTitle, setPublishTitle] = useState<string>('')
-  const [publishCategory, setPublishCategory] = useState<string>('Circulars')
+  const [publishCategory, setPublishCategory] = useState<string>('OFFICIAL CIRCULARS')
   const [publishDesc, setPublishDesc] = useState<string>('')
   const [publishFile, setPublishFile] = useState<File | null>(null)
   const [publishRawText, setPublishRawText] = useState<string>('')
@@ -168,7 +177,8 @@ function App() {
   const [suggestions, setSuggestions] = useState<string[]>([])
   const [showSuggestions, setShowSuggestions] = useState<boolean>(false)
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState<number>(-1)
-  const [selectedCategory, setSelectedCategory] = useState<string>('All')
+  const [selectedCategory, setSelectedCategory] = useState<string>('ALL')
+  const [isLatestMode, setIsLatestMode] = useState<boolean>(false)
   const [results, setResults] = useState<DocumentItem[]>([])
   const [searchSuggestion, setSearchSuggestion] = useState<string | null>(null)
   const [loading, setLoading] = useState<boolean>(false)
@@ -657,7 +667,9 @@ function App() {
     const q = (searchQuery !== undefined ? searchQuery : query).trim()
     if (!q) return
 
+    setIsLatestMode(false)
     setQuery(q)
+    setSelectedCategory(categoryFilter)
     setShowSuggestions(false)
     setActiveSuggestionIndex(-1)
     setLoading(true)
@@ -708,6 +720,48 @@ function App() {
     setLoading(false)
   }
 
+  // ==================== LATEST CIRCULARS FEED ====================
+  const fetchLatestCirculars = async (categoryFilter: string = 'ALL') => {
+    setSelectedCategory(categoryFilter)
+    setIsLatestMode(true)
+    setShowSuggestions(false)
+    setActiveSuggestionIndex(-1)
+    setLoading(true)
+    setView('results')
+
+    const startTime = performance.now()
+
+    try {
+      const res = await fetch(`${API_BASE}/documents/latest?category=${encodeURIComponent(categoryFilter)}&limit=7`, {
+        credentials: 'include'
+      })
+      if (res.ok) {
+        const data = await res.json()
+        if (data && Array.isArray(data.documents)) {
+          setResults(data.documents)
+          setSearchSuggestion(null)
+          setBackendSource('fastapi')
+          setSearchTime(Number(((performance.now() - startTime) / 1000).toFixed(2)))
+          setLoading(false)
+          return
+        }
+      } else if (res.status === 401) {
+        setResults([])
+        setBackendSource('fastapi')
+        setSearchTime(Number(((performance.now() - startTime) / 1000).toFixed(2)))
+        setLoading(false)
+        return
+      }
+    } catch {
+      // Backend is not reachable (offline)
+    }
+
+    setBackendSource('preview')
+    setResults(DEFAULT_CAMPUS_DOCS)
+    setSearchTime(Number(((performance.now() - startTime) / 1000).toFixed(2)))
+    setLoading(false)
+  }
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (!showSuggestions || suggestions.length === 0) {
       if (e.key === 'Enter') {
@@ -736,7 +790,11 @@ function App() {
 
   const handleTabChange = (cat: string) => {
     setSelectedCategory(cat)
-    executeSearch(query, cat)
+    if (isLatestMode) {
+      fetchLatestCirculars(cat)
+    } else {
+      executeSearch(query, cat)
+    }
   }
 
   const resetToHome = () => {
@@ -1254,9 +1312,9 @@ function App() {
         <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
           {/* Top Bar */}
           <header className="google-header">
-            <a href="#circulars" className="google-nav-link" onClick={(e) => { e.preventDefault(); executeSearch('fee circulars', 'Circulars') }}>Circulars</a>
-            <a href="#regulations" className="google-nav-link" onClick={(e) => { e.preventDefault(); executeSearch('attendance regulations', 'Regulations') }}>Regulations</a>
-            <a href="#syllabus" className="google-nav-link" onClick={(e) => { e.preventDefault(); executeSearch('jntu syllabus', 'Syllabus') }}>Syllabus</a>
+            <a href="#circulars" className="google-nav-link" onClick={(e) => { e.preventDefault(); fetchLatestCirculars('OFFICIAL CIRCULARS') }}>Circulars</a>
+            <a href="#timetables" className="google-nav-link" onClick={(e) => { e.preventDefault(); fetchLatestCirculars('TIMETABLES') }}>Timetables</a>
+            <a href="#academics" className="google-nav-link" onClick={(e) => { e.preventDefault(); fetchLatestCirculars('ACADEMICS') }}>Academics</a>
 
             {/* Authentication Top Bar Controls */}
             {currentUser ? (
@@ -1380,14 +1438,14 @@ function App() {
               <button type="button" className="google-btn" onClick={() => executeSearch()}>
                 Vaivi Search
               </button>
-              <button type="button" className="google-btn" onClick={() => executeSearch('mid examination timetable', 'Circulars')}>
+              <button type="button" className="google-btn" onClick={() => fetchLatestCirculars('ALL')}>
                 Latest Circulars
               </button>
             </div>
 
             {/* Campus Shortcuts Grid */}
             <div className="shortcuts-grid">
-              <div className="shortcut-item" onClick={() => executeSearch('mid exam timetable', 'Examinations')}>
+              <div className="shortcut-item" onClick={() => executeSearch('mid exam timetable', 'TIMETABLES')}>
                 <div className="shortcut-circle" style={{ color: '#1a73e8' }}>
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
@@ -1399,7 +1457,7 @@ function App() {
                 <span className="shortcut-title">Mid Exams</span>
               </div>
 
-              <div className="shortcut-item" onClick={() => executeSearch('exam fee notification', 'Examinations')}>
+              <div className="shortcut-item" onClick={() => executeSearch('fee circular', 'OFFICIAL CIRCULARS')}>
                 <div className="shortcut-circle" style={{ color: '#ea4335' }}>
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <rect x="2" y="4" width="20" height="16" rx="2" />
@@ -1410,7 +1468,7 @@ function App() {
                 <span className="shortcut-title">Fee Circulars</span>
               </div>
 
-              <div className="shortcut-item" onClick={() => executeSearch('minimum attendance rules', 'Regulations')}>
+              <div className="shortcut-item" onClick={() => executeSearch('attendance regulations', 'ACADEMICS')}>
                 <div className="shortcut-circle" style={{ color: '#fbbc05' }}>
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
@@ -1421,7 +1479,7 @@ function App() {
                 <span className="shortcut-title">Attendance</span>
               </div>
 
-              <div className="shortcut-item" onClick={() => executeSearch('jntu syllabus', 'Syllabus')}>
+              <div className="shortcut-item" onClick={() => executeSearch('jntu syllabus', 'ACADEMICS')}>
                 <div className="shortcut-circle" style={{ color: '#34a853' }}>
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
@@ -1520,7 +1578,7 @@ function App() {
 
             {/* Category Navigation Tabs */}
             <div className="category-tabs">
-              {['All', 'Syllabus', 'Circulars', 'Regulations', 'Examinations', 'Placements'].map((cat) => (
+              {CANONICAL_TABS.map((cat) => (
                 <div
                   key={cat}
                   className={`category-tab ${selectedCategory === cat ? 'active' : ''}`}
@@ -1536,7 +1594,10 @@ function App() {
           <main className="results-container">
             <div className="results-stats-row">
               <span>
-                About {results.length} results ({searchTime} seconds)
+                {isLatestMode
+                  ? `Latest ${selectedCategory === 'ALL' ? 'campus circulars' : selectedCategory.toLowerCase()} (${results.length} recent notices)`
+                  : `About ${results.length} results (${searchTime} seconds)`
+                }
               </span>
 
               {backendSource === 'fastapi' ? (
@@ -1580,17 +1641,29 @@ function App() {
 
             {loading ? (
               <div style={{ padding: '40px 0', color: '#5f6368', fontSize: '15px' }}>
-                Searching documents via Information Retrieval Index...
+                {isLatestMode ? 'Fetching latest campus circulars...' : 'Searching documents via Information Retrieval Index...'}
               </div>
             ) : results.length === 0 ? (
               <div style={{ padding: '40px 0', color: '#5f6368' }}>
-                <h3>No documents matched your query "{query}".</h3>
-                <p style={{ marginTop: '8px', fontSize: '14px' }}>
-                  Suggestions:
-                  <br />• Make sure all words are spelled correctly.
-                  <br />• Try different keywords like "syllabus", "fees", or "attendance".
-                  <br />• Try fewer keywords.
-                </p>
+                {isLatestMode ? (
+                  <>
+                    <h3>No recent notices published under "{selectedCategory}" yet.</h3>
+                    <p style={{ marginTop: '8px', fontSize: '14px' }}>
+                      • Try selecting the <strong style={{ color: '#1a73e8', cursor: 'pointer' }} onClick={() => handleTabChange('ALL')}>ALL</strong> tab to see all recent notices.
+                      <br />• Faculty members can publish new circulars using the <strong>+ Publish Circular</strong> button.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <h3>No documents matched your query "{query}" in {selectedCategory}.</h3>
+                    <p style={{ marginTop: '8px', fontSize: '14px' }}>
+                      Suggestions:
+                      <br />• Try searching in the <strong style={{ color: '#1a73e8', cursor: 'pointer' }} onClick={() => handleTabChange('ALL')}>ALL</strong> tab.
+                      <br />• Make sure all words are spelled correctly.
+                      <br />• Try different keywords like "mid exam", "fees", or "attendance".
+                    </p>
+                  </>
+                )}
               </div>
             ) : (
               results.map((doc) => {
@@ -1795,11 +1868,11 @@ function App() {
                       background: '#fff'
                     }}
                   >
-                    <option value="Circulars">Circulars</option>
-                    <option value="Examinations">Examinations</option>
-                    <option value="Syllabus">Syllabus</option>
-                    <option value="Regulations">Regulations</option>
-                    <option value="Placements">Placements</option>
+                    <option value="OFFICIAL CIRCULARS">Official Circulars</option>
+                    <option value="ACADEMICS">Academics</option>
+                    <option value="TIMETABLES">Timetables</option>
+                    <option value="TRAINING & PLACEMENTS">Training & Placements</option>
+                    <option value="EVENTS & OPPORTUNITIES">Events & Opportunities</option>
                   </select>
                 </div>
 
