@@ -110,6 +110,11 @@ const CANONICAL_TABS = [
   'EVENTS & OPPORTUNITIES'
 ] as const
 
+interface CustomShortcut {
+  name: string
+  url: string
+}
+
 function App() {
   // ==================== NAVIGATION & AUTH STATE ====================
   const [view, setView] = useState<ViewState>('home')
@@ -121,6 +126,8 @@ function App() {
   const [loginEmail, setLoginEmail] = useState<string>('')
   const [loginPassword, setLoginPassword] = useState<string>('')
   const [adminPassword, setAdminPassword] = useState<string>('')
+  const [showLoginPassword, setShowLoginPassword] = useState<boolean>(false)
+  const [showAdminPassword, setShowAdminPassword] = useState<boolean>(false)
   const [loginError, setLoginError] = useState<string | null>(null)
   const [loginSuccessMsg, setLoginSuccessMsg] = useState<string | null>(null)
   const [loginSubmitting, setLoginSubmitting] = useState<boolean>(false)
@@ -176,6 +183,7 @@ function App() {
   const [query, setQuery] = useState<string>('')
   const [suggestions, setSuggestions] = useState<string[]>([])
   const [showSuggestions, setShowSuggestions] = useState<boolean>(false)
+  const [isInputFocused, setIsInputFocused] = useState<boolean>(false)
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState<number>(-1)
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL')
   const [isLatestMode, setIsLatestMode] = useState<boolean>(false)
@@ -186,6 +194,12 @@ function App() {
   const [selectedDoc, setSelectedDoc] = useState<DocumentItem | null>(null)
   const [backendSource, setBackendSource] = useState<'fastapi' | 'preview'>('preview')
   const [recentSearches, setRecentSearches] = useState<string[]>([])
+
+  // Custom Shortcuts State (Chrome-like New Tab Shortcuts)
+  const [customShortcuts, setCustomShortcuts] = useState<CustomShortcut[]>([])
+  const [showAddShortcutModal, setShowAddShortcutModal] = useState<boolean>(false)
+  const [newShortcutName, setNewShortcutName] = useState<string>('')
+  const [newShortcutUrl, setNewShortcutUrl] = useState<string>('')
 
   const searchBoxRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -211,12 +225,21 @@ function App() {
       })
   }, [])
 
-  // Load recent searches from localStorage on mount
+  // Load recent searches and custom shortcuts from localStorage on mount
   useEffect(() => {
     try {
       const stored = localStorage.getItem('vaivi_recent_searches') || localStorage.getItem('campusiq_recent_searches')
       if (stored) {
         setRecentSearches(JSON.parse(stored))
+      }
+    } catch (e) {
+      console.error(e)
+    }
+
+    try {
+      const storedShortcuts = localStorage.getItem('vaivi_custom_shortcuts')
+      if (storedShortcuts) {
+        setCustomShortcuts(JSON.parse(storedShortcuts))
       }
     } catch (e) {
       console.error(e)
@@ -228,6 +251,7 @@ function App() {
     const handleClickOutside = (event: MouseEvent) => {
       if (searchBoxRef.current && !searchBoxRef.current.contains(event.target as Node)) {
         setShowSuggestions(false)
+        setIsInputFocused(false)
       }
     }
     document.addEventListener('mousedown', handleClickOutside)
@@ -615,6 +639,40 @@ function App() {
     }
   }
 
+  // ==================== CUSTOM SHORTCUTS HANDLERS ====================
+  const handleAddCustomShortcut = (e: React.FormEvent) => {
+    e.preventDefault()
+    const name = newShortcutName.trim()
+    let url = newShortcutUrl.trim()
+    if (!name || !url) return
+
+    const updated = [...customShortcuts, { name, url }]
+    setCustomShortcuts(updated)
+    try {
+      localStorage.setItem('vaivi_custom_shortcuts', JSON.stringify(updated))
+    } catch {}
+
+    setShowAddShortcutModal(false)
+    setNewShortcutName('')
+    setNewShortcutUrl('')
+  }
+
+  const handleDeleteCustomShortcut = (indexToDelete: number) => {
+    const updated = customShortcuts.filter((_, idx) => idx !== indexToDelete)
+    setCustomShortcuts(updated)
+    try {
+      localStorage.setItem('vaivi_custom_shortcuts', JSON.stringify(updated))
+    } catch {}
+  }
+
+  const handleCustomShortcutClick = (url: string) => {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    } else {
+      executeSearch(url)
+    }
+  }
+
   // ==================== SUGGESTIONS FETCHER ====================
   useEffect(() => {
     const trimmed = query.trim().toLowerCase()
@@ -626,6 +684,7 @@ function App() {
 
     const controller = new AbortController()
     const timer = setTimeout(async () => {
+      let fetchedMatches: string[] = []
       try {
         const res = await fetch(`${API_BASE}/suggestions?q=${encodeURIComponent(trimmed)}`, {
           signal: controller.signal
@@ -633,25 +692,23 @@ function App() {
         if (res.ok) {
           const data = await res.json()
           if (Array.isArray(data) && data.length > 0) {
-            setSuggestions(data)
-            setShowSuggestions(true)
-            return
+            fetchedMatches = data
           }
         }
       } catch {
         // Backend suggestions fallback
       }
 
-      const matches = Array.from(new Set([
-        ...recentSearches.filter(s => s.toLowerCase().includes(trimmed)),
-        ...DEFAULT_SUGGESTIONS.filter(s => s.toLowerCase().includes(trimmed))
-      ])).slice(0, 8)
+      if (fetchedMatches.length === 0) {
+        fetchedMatches = Array.from(new Set([
+          ...recentSearches.filter(s => s.toLowerCase().includes(trimmed)),
+          ...DEFAULT_SUGGESTIONS.filter(s => s.toLowerCase().includes(trimmed))
+        ])).slice(0, 8)
+      }
 
-      if (matches.length > 0) {
-        setSuggestions(matches)
-        setShowSuggestions(true)
-      } else {
-        setSuggestions([trimmed])
+      setSuggestions(fetchedMatches)
+      // Strictly only display suggestions dropdown if user is actively focused on input!
+      if (isInputFocused && fetchedMatches.length > 0) {
         setShowSuggestions(true)
       }
     }, 120)
@@ -660,7 +717,7 @@ function App() {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [query, recentSearches])
+  }, [query, recentSearches, isInputFocused])
 
   // ==================== SEARCH EXECUTION ====================
   const executeSearch = async (searchQuery?: string, categoryFilter: string = selectedCategory) => {
@@ -670,7 +727,9 @@ function App() {
     setIsLatestMode(false)
     setQuery(q)
     setSelectedCategory(categoryFilter)
+    setIsInputFocused(false)
     setShowSuggestions(false)
+    inputRef.current?.blur()
     setActiveSuggestionIndex(-1)
     setLoading(true)
     setView('results')
@@ -882,13 +941,22 @@ function App() {
 
                 <div className="auth-field">
                   <label>Password</label>
-                  <input
-                    type="password"
-                    required
-                    placeholder="••••••••"
-                    value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
-                  />
+                  <div className="password-input-wrapper">
+                    <input
+                      type={showLoginPassword ? 'text' : 'password'}
+                      required
+                      placeholder="••••••••"
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="pwd-toggle-btn"
+                      onClick={() => setShowLoginPassword(!showLoginPassword)}
+                    >
+                      {showLoginPassword ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="auth-bottom-bar">
@@ -920,13 +988,22 @@ function App() {
 
                 <div className="auth-field">
                   <label>Admin Password</label>
-                  <input
-                    type="password"
-                    required
-                    placeholder="Enter College Admin master password"
-                    value={adminPassword}
-                    onChange={(e) => setAdminPassword(e.target.value)}
-                  />
+                  <div className="password-input-wrapper">
+                    <input
+                      type={showAdminPassword ? 'text' : 'password'}
+                      required
+                      placeholder="Enter College Admin master password"
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="pwd-toggle-btn"
+                      onClick={() => setShowAdminPassword(!showAdminPassword)}
+                    >
+                      {showAdminPassword ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
                   <small style={{ color: '#70757a', fontSize: '11px', marginTop: '4px', display: 'block' }}>
                     Assigned by developer when onboarding your college
                   </small>
@@ -1376,8 +1453,25 @@ function App() {
                   className="search-input"
                   placeholder="Search Vaivi College Engine or campus circulars (e.g. mid-exam timetable, fee dates)..."
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onFocus={() => { if (query.trim()) setShowSuggestions(true) }}
+                  onChange={(e) => {
+                    setQuery(e.target.value)
+                    setIsInputFocused(true)
+                    if (e.target.value.trim()) {
+                      setShowSuggestions(true)
+                    } else {
+                      setShowSuggestions(false)
+                    }
+                  }}
+                  onFocus={() => {
+                    setIsInputFocused(true)
+                    if (query.trim() && suggestions.length > 0) setShowSuggestions(true)
+                  }}
+                  onBlur={() => {
+                    setTimeout(() => {
+                      setIsInputFocused(false)
+                      setShowSuggestions(false)
+                    }, 200)
+                  }}
                   onKeyDown={handleKeyDown}
                   autoFocus
                 />
@@ -1443,9 +1537,10 @@ function App() {
               </button>
             </div>
 
-            {/* Campus Shortcuts Grid */}
+            {/* Campus Shortcuts Grid (Exams, Fees, Syllabus, Events + Custom Shortcuts + Add Shortcut) */}
             <div className="shortcuts-grid">
-              <div className="shortcut-item" onClick={() => executeSearch('mid exam timetable', 'TIMETABLES')}>
+              {/* 1. Exams */}
+              <div className="shortcut-item" onClick={() => fetchLatestCirculars('TIMETABLES')}>
                 <div className="shortcut-circle" style={{ color: '#1a73e8' }}>
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
@@ -1454,10 +1549,11 @@ function App() {
                     <line x1="3" y1="10" x2="21" y2="10"></line>
                   </svg>
                 </div>
-                <span className="shortcut-title">Mid Exams</span>
+                <span className="shortcut-title">Exams</span>
               </div>
 
-              <div className="shortcut-item" onClick={() => executeSearch('fee circular', 'OFFICIAL CIRCULARS')}>
+              {/* 2. Fees */}
+              <div className="shortcut-item" onClick={() => fetchLatestCirculars('OFFICIAL CIRCULARS')}>
                 <div className="shortcut-circle" style={{ color: '#ea4335' }}>
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <rect x="2" y="4" width="20" height="16" rx="2" />
@@ -1465,21 +1561,11 @@ function App() {
                     <line x1="6" y1="12" x2="18" y2="12" />
                   </svg>
                 </div>
-                <span className="shortcut-title">Fee Circulars</span>
+                <span className="shortcut-title">Fees</span>
               </div>
 
-              <div className="shortcut-item" onClick={() => executeSearch('attendance regulations', 'ACADEMICS')}>
-                <div className="shortcut-circle" style={{ color: '#fbbc05' }}>
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                    <circle cx="9" cy="7" r="4" />
-                    <polyline points="16 11 18 13 22 9" />
-                  </svg>
-                </div>
-                <span className="shortcut-title">Attendance</span>
-              </div>
-
-              <div className="shortcut-item" onClick={() => executeSearch('jntu syllabus', 'ACADEMICS')}>
+              {/* 3. Syllabus */}
+              <div className="shortcut-item" onClick={() => fetchLatestCirculars('ACADEMICS')}>
                 <div className="shortcut-circle" style={{ color: '#34a853' }}>
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
@@ -1487,6 +1573,50 @@ function App() {
                   </svg>
                 </div>
                 <span className="shortcut-title">Syllabus</span>
+              </div>
+
+              {/* 4. Events */}
+              <div className="shortcut-item" onClick={() => fetchLatestCirculars('EVENTS & OPPORTUNITIES')}>
+                <div className="shortcut-circle" style={{ color: '#fbbc05' }}>
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                  </svg>
+                </div>
+                <span className="shortcut-title">Events</span>
+              </div>
+
+              {/* 5. Custom Shortcuts */}
+              {customShortcuts.map((s, idx) => (
+                <div key={idx} className="shortcut-item custom-shortcut-item" onClick={() => handleCustomShortcutClick(s.url)}>
+                  <button
+                    type="button"
+                    className="shortcut-delete-btn"
+                    title="Remove shortcut"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      handleDeleteCustomShortcut(idx)
+                    }}
+                  >
+                    ✕
+                  </button>
+                  <div className="shortcut-circle" style={{ color: '#1a73e8', backgroundColor: '#e8f0fe' }}>
+                    <span style={{ fontSize: '15px', fontWeight: 600 }}>
+                      {s.name.charAt(0).toUpperCase()}
+                    </span>
+                  </div>
+                  <span className="shortcut-title" title={s.name}>{s.name}</span>
+                </div>
+              ))}
+
+              {/* 6. Chrome-Style Add Shortcut Button */}
+              <div className="shortcut-item" onClick={() => setShowAddShortcutModal(true)}>
+                <div className="shortcut-circle add-shortcut-circle">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                  </svg>
+                </div>
+                <span className="shortcut-title">Add shortcut</span>
               </div>
             </div>
           </main>
@@ -1512,8 +1642,25 @@ function App() {
                     type="text"
                     className="search-input"
                     value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    onFocus={() => { if (query.trim()) setShowSuggestions(true) }}
+                    onChange={(e) => {
+                      setQuery(e.target.value)
+                      setIsInputFocused(true)
+                      if (e.target.value.trim()) {
+                        setShowSuggestions(true)
+                      } else {
+                        setShowSuggestions(false)
+                      }
+                    }}
+                    onFocus={() => {
+                      setIsInputFocused(true)
+                      if (query.trim() && suggestions.length > 0) setShowSuggestions(true)
+                    }}
+                    onBlur={() => {
+                      setTimeout(() => {
+                        setIsInputFocused(false)
+                        setShowSuggestions(false)
+                      }, 200)
+                    }}
                     onKeyDown={handleKeyDown}
                     placeholder="Search campus documents..."
                   />
@@ -1973,6 +2120,58 @@ function App() {
                   disabled={publishUploading}
                 >
                   {publishUploading ? 'Publishing & Indexing...' : 'Publish to College'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== ADD SHORTCUT MODAL (CHROME STYLE) ==================== */}
+      {showAddShortcutModal && (
+        <div className="modal-overlay" onClick={() => setShowAddShortcutModal(false)}>
+          <div className="chrome-shortcut-dialog fade-in" onClick={(e) => e.stopPropagation()}>
+            <div className="chrome-dialog-title">Add shortcut</div>
+            <form onSubmit={handleAddCustomShortcut}>
+              <div className="chrome-field">
+                <label>Name</label>
+                <input
+                  type="text"
+                  className="chrome-input"
+                  required
+                  placeholder="e.g. Mid Timetable or Results Portal"
+                  value={newShortcutName}
+                  onChange={(e) => setNewShortcutName(e.target.value)}
+                  autoFocus
+                />
+              </div>
+
+              <div className="chrome-field">
+                <label>URL</label>
+                <input
+                  type="text"
+                  className="chrome-input"
+                  required
+                  placeholder="https://... or search keyword"
+                  value={newShortcutUrl}
+                  onChange={(e) => setNewShortcutUrl(e.target.value)}
+                />
+              </div>
+
+              <div className="chrome-dialog-actions">
+                <button
+                  type="button"
+                  className="chrome-btn-cancel"
+                  onClick={() => setShowAddShortcutModal(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="chrome-btn-done"
+                  disabled={!newShortcutName.trim() || !newShortcutUrl.trim()}
+                >
+                  Done
                 </button>
               </div>
             </form>

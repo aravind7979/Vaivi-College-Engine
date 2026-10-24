@@ -61,28 +61,39 @@ CATEGORY_MIGRATION_MAP = {
 
 CATEGORY_ANCHORS = {
     "TIMETABLES": [
-        "timetable", "time table", "schedule", "datesheet", "date sheet", "shift", "mid exam", "mid examination", "semester exam", "lab exam", "practical exam", "internal", "external"
+        "timetable", "time table", "schedule", "datesheet", "date sheet", "shift",
+        "mid exam", "mid examination", "mid exams", "semester exam", "end exam",
+        "lab exam", "practical exam", "internal exam", "external exam", "supplementary",
+        "regular exam", "hall ticket", "exam schedule", "examination schedule", "seating",
+        "internal", "external", "timing", "mini project", "minor project", "major project", "rtrp", "exams", "exam"
     ],
     "TRAINING & PLACEMENTS": [
-        "placement", "placements", "recruit", "interview", "shortlist",
-        "shortlisted", "drive", "tcs", "infosys", "wipro", "cognizant", "capgemini",
-        "virtusa", "smart interviews", "crt", "package", "lpa", "resume", "stipend",
-        "intern", "internship", "codevita", "assessment"
+        "placement", "placements", "campus drive", "pool drive", "recruit", "recruitment",
+        "hiring", "interview", "shortlist", "shortlisted", "drive", "tcs", "infosys",
+        "wipro", "cognizant", "capgemini", "virtusa", "accenture", "smart interviews",
+        "crt", "package", "lpa", "ctc", "resume", "stipend", "intern", "internship",
+        "codevita", "assessment", "aptitude", "job offer", "offer letter", "ppo", "drive", "test"
     ],
     "ACADEMICS": [
-         "syllabus", "curriculum", "regulation", "regulations", "r18", "r20", "r22", "r23",
+        "syllabus", "curriculum", "regulation", "regulations", "r18", "r20", "r22", "r23", "r24", "r25",
         "credit", "credits", "attendance", "condonation", "detention", "detained",
-        "course structure", "unit 1", "unit 2", "unit 3", "unit 4", "unit 5", "outcomes"
+        "shortage of attendance", "academic calendar", "class work", "commencement",
+        "course structure", "coursework", "lesson plan", "assignments", "lab manual",
+        "unit 1", "unit 2", "unit 3", "unit 4", "unit 5", "outcomes", "academic", "academic year"
     ],
     "EVENTS & OPPORTUNITIES": [
-        "hackathon", "sih", "smart india hackathon", "fest", "symposium", "workshop",
+        "event", "events", "organizing", "organized", "fest", "symposium", "workshop",
         "conference", "seminar", "webinar", "cultural", "sports", "cricket", "nss",
-        "club", "competition", "prize", "celebration", "annual day"
+        "club", "competition", "prize", "celebration", "celebrations", "annual day",
+        "traditional day", "freshers", "farewell", "gathering", "invitation", "inauguration",
+        "orientation", "guest lecture", "expert lecture", "exhibition", "hackathon",
+        "sih", "smart india hackathon", "alumni", "convocation"
     ],
     "OFFICIAL CIRCULARS": [
-        "circular", "notice", "holiday", "dasara", "sankranti", "diwali", "reopening",
-        "fee", "tuition", "bus", "transport", "hostel", "principal", "admin", "office",
-        "order", "notification"
+        "circular", "notice", "order", "notification", "memorandum", "principal", "admin",
+        "office", "holiday", "declared holiday", "dasara", "sankranti", "diwali",
+        "reopening", "fee", "tuition", "bus", "transport", "hostel", "dues", "challan",
+        "scholarship", "guidelines", "instructions", "fee", "fees"
     ]
 }
 
@@ -93,15 +104,10 @@ def normalize_category(cat: str) -> str:
     return CATEGORY_MIGRATION_MAP.get(upper, "OFFICIAL CIRCULARS")
 
 def detect_categories(title: str, text: str, primary_choice: str = None) -> list[str]:
-    categories = set()
-    if primary_choice:
-        norm_primary = normalize_category(primary_choice)
-        if norm_primary != "ALL":
-            categories.add(norm_primary)
+    content_lower = (text or "").lower()
+    title_lower = (title or "").lower()
 
-    content_lower = f"{text or ''}".lower()
-    title_lower = f"{title or ''}".lower()
-
+    cat_scores: dict[str, int] = {}
     for cat_name, anchors in CATEGORY_ANCHORS.items():
         score = 0
         for anchor in anchors:
@@ -109,14 +115,25 @@ def detect_categories(title: str, text: str, primary_choice: str = None) -> list
                 score += 3
             elif anchor in content_lower:
                 score += 1
+        cat_scores[cat_name] = score
 
-        if score >= 2:
-            categories.add(cat_name)
+    detected_cats = {cat for cat, s in cat_scores.items() if s >= 2}
 
-    if not categories:
-        categories.add("OFFICIAL CIRCULARS")
+    if primary_choice:
+        norm_primary = normalize_category(primary_choice)
+        if norm_primary != "ALL":
+            primary_score = cat_scores.get(norm_primary, 0)
+            if detected_cats:
+                if primary_score >= 1:
+                    detected_cats.add(norm_primary)
+            else:
+                detected_cats.add(norm_primary)
 
-    return list(categories)
+    if not detected_cats:
+        detected_cats.add("OFFICIAL CIRCULARS")
+
+    sorted_cats = sorted(list(detected_cats), key=lambda c: cat_scores.get(c, 0), reverse=True)
+    return sorted_cats
 
 def get_doc_categories(metadata: dict) -> list[str]:
     cats = metadata.get("categories")
@@ -157,7 +174,7 @@ def startup_index_existing_documents():
 
             file_badge = detected_type.upper()
 
-            detected_cats = detect_categories(doc.title, extracted_text)
+            detected_cats = detect_categories(doc.title, extracted_text, primary_choice=doc.category)
             norm_cat = detected_cats[0] if detected_cats else "OFFICIAL CIRCULARS"
 
             global_index.add_document(
@@ -562,6 +579,7 @@ async def upload_document(
 
     norm_cat = normalize_category(category)
     detected_cats = detect_categories(new_doc.title, extracted_text, primary_choice=norm_cat)
+    best_cat = detected_cats[0] if detected_cats else norm_cat
 
     global_index.add_document(
         doc_id=new_doc.id,
@@ -573,9 +591,9 @@ async def upload_document(
             "file_path": new_doc.file_path,
             "url": new_doc.url,
             "content_type": detected_type,
-            "category": norm_cat,
+            "category": best_cat,
             "categories": detected_cats,
-            "breadcrumb": f"{new_doc.college_code} › {norm_cat.lower()}",
+            "breadcrumb": f"{new_doc.college_code} › {best_cat.lower()}",
             "snippet": extracted_text[:240] + "..." if extracted_text else "No preview available",
             "content": extracted_text,
             "file_type": file_badge,

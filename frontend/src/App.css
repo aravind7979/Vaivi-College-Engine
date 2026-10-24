@@ -543,28 +543,38 @@
   font-size: 14px;
 }
 
-/* Document Viewer Modal */
+/* Document Viewer & Form Modals */
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.5);
+  background: rgba(0, 0, 0, 0.55);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 200;
-  padding: 20px;
+  padding: 16px;
+  overflow-y: auto;
 }
 
 .modal-content {
   background: #ffffff;
   width: 100%;
-  max-width: 700px;
-  max-height: 85vh;
+  max-width: 580px;
+  max-height: 90vh;
   border-radius: 8px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);
+  position: relative;
+}
+
+.modal-content form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .modal-header {
@@ -573,14 +583,17 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-shrink: 0;
 }
 
 .modal-body {
-  padding: 24px;
+  padding: 20px 24px;
   overflow-y: auto;
   font-size: 15px;
   line-height: 1.6;
   color: #3c4043;
+  flex: 1;
+  min-height: 0;
 }
 
 .modal-footer {
@@ -589,6 +602,141 @@
   display: flex;
   justify-content: flex-end;
   gap: 12px;
+  flex-shrink: 0;
+  background: #fafafa;
+}
+
+/* Chrome-Style Add Shortcut Dialog */
+.chrome-shortcut-dialog {
+  background: #ffffff;
+  width: 100%;
+  max-width: 460px;
+  border-radius: 8px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+  padding: 24px;
+  box-sizing: border-box;
+}
+
+.chrome-dialog-title {
+  font-size: 16px;
+  font-weight: 500;
+  color: #202124;
+  margin-bottom: 20px;
+}
+
+.chrome-field {
+  margin-bottom: 16px;
+}
+
+.chrome-field label {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: #5f6368;
+  margin-bottom: 6px;
+}
+
+.chrome-input {
+  width: 100%;
+  padding: 10px 12px;
+  background: #f1f3f4;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font-size: 14px;
+  color: #202124;
+  box-sizing: border-box;
+  outline: none;
+  transition: border-color 0.2s, background 0.2s;
+}
+
+.chrome-input:focus {
+  background: #ffffff;
+  border-color: #1a73e8;
+  box-shadow: 0 0 0 1px #1a73e8;
+}
+
+.chrome-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 24px;
+}
+
+.chrome-btn-cancel {
+  padding: 8px 18px;
+  border-radius: 18px;
+  border: 1px solid #dadce0;
+  background: #ffffff;
+  color: #1a73e8;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.chrome-btn-cancel:hover {
+  background: #f8fafd;
+}
+
+.chrome-btn-done {
+  padding: 8px 22px;
+  border-radius: 18px;
+  border: 1px solid transparent;
+  background: #1a73e8;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, opacity 0.15s;
+}
+
+.chrome-btn-done:disabled {
+  background: #dadce0;
+  color: #80868b;
+  cursor: not-allowed;
+}
+
+.custom-shortcut-item {
+  position: relative;
+}
+
+.shortcut-delete-btn {
+  position: absolute;
+  top: -4px;
+  right: 12px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #5f6368;
+  color: #ffffff;
+  border: none;
+  font-size: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s;
+  z-index: 5;
+}
+
+.shortcut-item:hover .shortcut-delete-btn {
+  opacity: 1;
+}
+
+.shortcut-delete-btn:hover {
+  background: #d93025;
+}
+
+.add-shortcut-circle {
+  border: 1px dashed #dadce0;
+  background-color: transparent;
+  color: #1a73e8;
+}
+
+.add-shortcut-circle:hover {
+  background-color: #f8fafd;
+  border-color: #1a73e8;
 }
 
 /* ==================== 6. GOOGLE-STYLE AUTHENTICATION ==================== */
