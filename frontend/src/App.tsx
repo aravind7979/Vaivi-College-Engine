@@ -292,6 +292,102 @@ function App() {
     }
   }, [])
 
+  // ==================== NATIVE MOBILE BACK BUTTON & GESTURE HANDLING ====================
+  const viewRef = useRef(view)
+  const selectedDocRef = useRef(selectedDoc)
+  const showPublishModalRef = useRef(showPublishModal)
+  const showAddShortcutModalRef = useRef(showAddShortcutModal)
+
+  useEffect(() => { viewRef.current = view }, [view])
+  useEffect(() => { selectedDocRef.current = selectedDoc }, [selectedDoc])
+  useEffect(() => { showPublishModalRef.current = showPublishModal }, [showPublishModal])
+  useEffect(() => { showAddShortcutModalRef.current = showAddShortcutModal }, [showAddShortcutModal])
+
+  // Push history state when a modal opens so back swipe closes the modal instead of closing the app
+  useEffect(() => {
+    if (selectedDoc) {
+      window.history.pushState({ type: 'modal-doc' }, '')
+    }
+  }, [selectedDoc])
+
+  useEffect(() => {
+    if (showPublishModal) {
+      window.history.pushState({ type: 'modal-publish' }, '')
+    }
+  }, [showPublishModal])
+
+  useEffect(() => {
+    if (showAddShortcutModal) {
+      window.history.pushState({ type: 'modal-shortcut' }, '')
+    }
+  }, [showAddShortcutModal])
+
+  // Push history state when navigating away from home
+  const prevViewRef = useRef(view)
+  useEffect(() => {
+    if (view !== 'home' && prevViewRef.current === 'home') {
+      window.history.pushState({ type: 'view', view }, '')
+    }
+    prevViewRef.current = view
+  }, [view])
+
+  // Helper close handlers that keep browser history in sync
+  const closeSelectedDoc = () => {
+    if (window.history.state?.type === 'modal-doc') {
+      window.history.back()
+    } else {
+      setSelectedDoc(null)
+    }
+  }
+
+  const closePublishModal = () => {
+    if (window.history.state?.type === 'modal-publish') {
+      window.history.back()
+    } else {
+      setShowPublishModal(false)
+    }
+  }
+
+  const closeAddShortcutModal = () => {
+    if (window.history.state?.type === 'modal-shortcut') {
+      window.history.back()
+    } else {
+      setShowAddShortcutModal(false)
+    }
+  }
+
+  // Intercept back button / swipe gestures
+  useEffect(() => {
+    const handlePopState = () => {
+      // 1. If document preview modal is open, close modal only
+      if (selectedDocRef.current) {
+        setSelectedDoc(null)
+        return
+      }
+
+      // 2. If publish notice modal is open, close modal only
+      if (showPublishModalRef.current) {
+        setShowPublishModal(false)
+        return
+      }
+
+      // 3. If add shortcut dialog is open, close dialog only
+      if (showAddShortcutModalRef.current) {
+        setShowAddShortcutModal(false)
+        return
+      }
+
+      // 4. If in search or auth view, return to home view
+      if (viewRef.current !== 'home') {
+        setView('home')
+        return
+      }
+    }
+
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
   // Close dropdown when clicking outside
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -2003,7 +2099,7 @@ function App() {
 
       {/* ==================== PUBLISH MULTIMODAL NOTICE MODAL (FACULTY ONLY) ==================== */}
       {showPublishModal && (
-        <div className="modal-overlay" onClick={() => setShowPublishModal(false)}>
+        <div className="modal-overlay" onClick={closePublishModal}>
           <div className="modal-content fade-in" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '540px' }}>
             <div className="modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -2012,7 +2108,7 @@ function App() {
                   Publish College Notice ({currentUser?.college_code})
                 </h3>
               </div>
-              <button type="button" className="clear-btn" onClick={() => setShowPublishModal(false)}>✕</button>
+              <button type="button" className="clear-btn" onClick={closePublishModal}>✕</button>
             </div>
 
             <form onSubmit={handlePublishDocument}>
@@ -2160,7 +2256,7 @@ function App() {
                 <button
                   type="button"
                   className="google-btn"
-                  onClick={() => setShowPublishModal(false)}
+                  onClick={closePublishModal}
                 >
                   Cancel
                 </button>
@@ -2180,7 +2276,7 @@ function App() {
 
       {/* ==================== ADD SHORTCUT MODAL (CHROME STYLE) ==================== */}
       {showAddShortcutModal && (
-        <div className="modal-overlay" onClick={() => setShowAddShortcutModal(false)}>
+        <div className="modal-overlay" onClick={closeAddShortcutModal}>
           <div className="chrome-shortcut-dialog fade-in" onClick={(e) => e.stopPropagation()}>
             <div className="chrome-dialog-title">Add shortcut</div>
             <form onSubmit={handleAddCustomShortcut}>
@@ -2213,7 +2309,7 @@ function App() {
                 <button
                   type="button"
                   className="chrome-btn-cancel"
-                  onClick={() => setShowAddShortcutModal(false)}
+                  onClick={closeAddShortcutModal}
                 >
                   Cancel
                 </button>
@@ -2245,7 +2341,7 @@ function App() {
         const selBadgeLabel = selIsForm ? '📝 GOOGLE FORM' : selIsDrive ? '📁 GOOGLE DRIVE' : selIsWebLink ? '🌐 WEB LINK' : selIsImage ? '🖼️ IMAGE (OCR)' : selIsText ? '💬 TEXT NOTICE' : selIsExcel ? '📊 EXCEL' : selIsDocx ? '📝 DOCX' : `📄 ${selFileType}`
 
         return (
-          <div className="modal-overlay" onClick={() => setSelectedDoc(null)}>
+          <div className="modal-overlay" onClick={closeSelectedDoc}>
             <div className="modal-content fade-in" onClick={(e) => e.stopPropagation()}>
               <div className="modal-header">
                 <div>
@@ -2256,7 +2352,7 @@ function App() {
                     {selectedDoc.category || 'Circular'} • {selectedDoc.department || selectedDoc.college_code || 'Campus'}
                   </span>
                 </div>
-                <button type="button" className="clear-btn" onClick={() => setSelectedDoc(null)}>✕</button>
+                <button type="button" className="clear-btn" onClick={closeSelectedDoc}>✕</button>
               </div>
 
               <div className="modal-body">
@@ -2365,7 +2461,7 @@ function App() {
               </div>
 
               <div className="modal-footer">
-                <button type="button" className="google-btn" onClick={() => setSelectedDoc(null)}>
+                <button type="button" className="google-btn" onClick={closeSelectedDoc}>
                   Close Preview
                 </button>
                 {selectedDoc.file_path && (

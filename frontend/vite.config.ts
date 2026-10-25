@@ -10,7 +10,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.ico', 'logo.png', 'pwa-192x192.png', 'pwa-512x512.png', 'sw-share.js'],
       workbox: {
-        importScripts: ['/sw-share.js']
+        importScripts: ['/sw-share.js'],
+        navigateFallbackDenylist: [/^\/api/]
       },
       manifest: {
         name: 'Vaivi-College-Engine',
