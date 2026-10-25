@@ -174,7 +174,7 @@ def startup_index_existing_documents():
 
             file_badge = detected_type.upper()
 
-            detected_cats = detect_categories(doc.title, extracted_text, primary_choice=doc.category)
+            detected_cats = detect_categories(doc.title, extracted_text, primary_choice=getattr(doc, "category", None))
             norm_cat = detected_cats[0] if detected_cats else "OFFICIAL CIRCULARS"
 
             global_index.add_document(

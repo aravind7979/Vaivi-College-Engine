@@ -289,7 +289,24 @@ function App() {
     }
   }, [view])
 
-  // ==================== AUTHENTICATION HANDLERS ====================
+  // Helper for resilient JSON response parsing (gracefully handling HTML 502/503 from Nginx/Vercel)
+  const parseSafeJson = async (res: Response, fallbackError = 'Request failed') => {
+    let data: any = null
+    try {
+      data = await res.json()
+    } catch {
+      if (!res.ok) {
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          throw new Error('Backend server is temporarily unreachable or restarting (502 Bad Gateway). Please check EC2 service or try again in a moment.')
+        }
+        throw new Error(`Server returned error (${res.status} ${res.statusText})`)
+      }
+    }
+    if (!res.ok) {
+      throw new Error(data?.detail || fallbackError)
+    }
+    return data
+  }
 
   // 1. Student / Faculty Login
   const handleUserLogin = async (e: React.FormEvent) => {
@@ -309,10 +326,7 @@ function App() {
         })
       })
 
-      const data = await res.json()
-      if (!res.ok) {
-        throw new Error(data.detail || 'Invalid credentials or account not yet approved.')
-      }
+      const data = await parseSafeJson(res, 'Invalid credentials or account not yet approved.')
 
       setCurrentUser(data.user)
       setLoginEmail('')
@@ -342,10 +356,7 @@ function App() {
         })
       })
 
-      const data = await res.json()
-      if (!res.ok) {
-        throw new Error(data.detail || 'Invalid College Code or Admin Password')
-      }
+      const data = await parseSafeJson(res, 'Invalid College Code or Admin Password')
 
       setCurrentUser(data.user)
       setView('admin')
@@ -376,10 +387,7 @@ function App() {
           college_code: signupCollegeCode.trim().toUpperCase()
         })
       })
-      const data = await res.json()
-      if (!res.ok) {
-        throw new Error(data.detail || 'Failed to send verification code')
-      }
+      await parseSafeJson(res, 'Failed to send verification code')
       setOtpSent(true)
       setOtpStatusMsg(`An OTP verification code was sent to ${signupEmail.trim()}! Please check your inbox.`)
       setResendCooldown(30)
@@ -472,10 +480,7 @@ function App() {
         })
       })
 
-      const data = await res.json()
-      if (!res.ok) {
-        throw new Error(data.detail || 'Registration failed')
-      }
+      await parseSafeJson(res, 'Registration failed')
 
       if (signupRole === 'faculty') {
         setSignupSuccessMsg(
