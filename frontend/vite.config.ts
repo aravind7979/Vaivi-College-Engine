@@ -8,7 +8,10 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.ico', 'logo.png', 'pwa-192x192.png', 'pwa-512x512.png'],
+      includeAssets: ['favicon.ico', 'logo.png', 'pwa-192x192.png', 'pwa-512x512.png', 'sw-share.js'],
+      workbox: {
+        importScripts: ['/sw-share.js']
+      },
       manifest: {
         name: 'Vaivi-College-Engine',
         short_name: 'Vaivi College',
@@ -18,6 +21,30 @@ export default defineConfig({
         display: 'standalone',
         start_url: '/',
         scope: '/',
+        share_target: {
+          action: '/share-target',
+          method: 'POST',
+          enctype: 'multipart/form-data',
+          params: {
+            title: 'title',
+            text: 'text',
+            url: 'url',
+            files: [
+              {
+                name: 'file',
+                accept: [
+                  'application/pdf',
+                  '.pdf',
+                  'application/msword',
+                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                  '.doc',
+                  '.docx',
+                  'image/*'
+                ]
+              }
+            ]
+          }
+        },
         icons: [
           {
             src: '/pwa-192x192.png',

@@ -246,6 +246,52 @@ function App() {
     }
   }, [])
 
+  // ==================== WHATSAPP / ANDROID SHARE TARGET LISTENER ====================
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('shared') === '1') {
+      window.history.replaceState({}, document.title, window.location.pathname)
+
+      const retrieveSharedFile = async () => {
+        try {
+          if (!('caches' in window)) return
+          const cache = await caches.open('vaivi-share-target')
+          const cachedResponse = await cache.match('/shared-file-data')
+          if (cachedResponse) {
+            const blob = await cachedResponse.blob()
+            const rawFileName = cachedResponse.headers.get('x-file-name')
+            const fileName = rawFileName ? decodeURIComponent(rawFileName) : 'shared_circular.pdf'
+            const fileType = cachedResponse.headers.get('x-file-type') || 'application/pdf'
+            const shareTitle = cachedResponse.headers.get('x-share-title')
+            const cleanTitle = shareTitle
+              ? decodeURIComponent(shareTitle)
+              : fileName.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ')
+
+            const file = new File([blob], fileName, { type: fileType })
+            await cache.delete('/shared-file-data')
+
+            setPublishType('file')
+            setPublishFile(file)
+            setPublishTitle(cleanTitle)
+
+            if (fileType.startsWith('image/')) {
+              setImagePreviewUrl(URL.createObjectURL(file))
+            } else {
+              setImagePreviewUrl(null)
+            }
+
+            // Automatically open Publish Notice modal with document attached
+            setShowPublishModal(true)
+          }
+        } catch (err) {
+          console.error('[Share Target] Error reading shared file:', err)
+        }
+      }
+
+      retrieveSharedFile()
+    }
+  }, [])
+
   // Close dropdown when clicking outside
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
