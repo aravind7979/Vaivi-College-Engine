@@ -415,7 +415,7 @@ function App() {
               return
             }
 
-            if (activeUser.status !== 'approved') {
+            if (activeUser.status === 'pending') {
               alert('Your faculty account is pending approval by your college administrator.\nYou can publish once approved.')
               return
             }

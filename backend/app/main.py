@@ -354,7 +354,8 @@ def login(login_data: LoginRequest, response: Response, db: Session = Depends(ge
             "name": user.name,
             "college_code": user.college_code,
             "email": user.email,
-            "role": user.role
+            "role": user.role,
+            "status": user.status
         }
     }
 
@@ -392,7 +393,8 @@ def get_current_user(request: Request, db: Session = Depends(get_db)):
         "name": user.name,
         "email": user.email,
         "role": user.role,
-        "college_code": user.college_code
+        "college_code": user.college_code,
+        "status": user.status
     }
 
 @app.post("/logout")
