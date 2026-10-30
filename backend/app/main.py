@@ -4,10 +4,11 @@ import bcrypt
 import secrets
 import shutil
 
-from .models import User, SessionRecord, College, Document, EmailVerification
+from .models import User, SessionRecord, College, Document, EmailVerification, PushSubscription
 from .database import engine, Sessionlocal, Base, get_db
 from .security.password import hash_password, verify_password
 from .security.email_service import send_otp_email
+from .security.push_service import send_push_to_user
 from .ingestion.document_processor import extract_text_from_pdfs, tokenize_and_clean, process_college_content
 from .indexing.indexer import global_index
 from .indexing.spellchecker import correct_query
@@ -514,8 +515,33 @@ def reject_faculty(user_id: int, request: Request, db: Session = Depends(get_db)
 
 RAW_DATA_DIR = Path(__file__).resolve().parent/"data"/"raw"
 
+def dispatch_push_notifications(college_code: str, title: str, doc_id: int):
+    db = Sessionlocal()
+    try:
+        subscribers = db.query(PushSubscription).filter(PushSubscription.college_code == college_code).all()
+        payload = {
+            "title": f"🔔 New Circular: {title}",
+            "body": f"New notice published for {college_code}. Tap to view details.",
+            "url": f"/?doc_id={doc_id}",
+            "badge": "/favicon.ico",
+            "icon": "/pwa-192x192.png",
+            "tag": f"circular-{doc_id}",
+            "data": {
+                "url": f"/?doc_id={doc_id}",
+                "doc_id": doc_id,
+                "college_code": college_code
+            }
+        }
+        for sub in subscribers:
+            send_push_to_user(db, sub, payload)
+    except Exception as e:
+        print(f"Error dispatching push notifications: {e}")
+    finally:
+        db.close()
+
 @app.post("/documents/upload")
 async def upload_document(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(None),
     title: str = Form(...),
     category: str = Form("Circulars"),
@@ -539,7 +565,6 @@ async def upload_document(
     detected_type = "text"
     primary_url = None
 
-    # Case A: File uploaded (PDF, Image, Word, Excel)
     if file and file.filename:
         file_save_path = college_dir / file.filename
         with open(file_save_path, "wb") as buffer:
@@ -549,7 +574,6 @@ async def upload_document(
         extracted_text, detected_type, primary_url = process_college_content(file_path=file_save_path)
         file_size_display = f"{round(file_save_path.stat().st_size / 1024, 1)} KB"
 
-    # Case B: Raw text / WhatsApp announcement / Google Form link pasted
     elif raw_text and raw_text.strip():
         extracted_text, detected_type, primary_url = process_college_content(raw_text=raw_text)
         file_size_display = "Text Notice" if not primary_url else "Web Link"
@@ -603,6 +627,8 @@ async def upload_document(
         }
     )
 
+    background_tasks.add_task(dispatch_push_notifications, college_code, new_doc.title, new_doc.id)
+
     return {
         "message": f"Notice published successfully as {file_badge} for {college_code}!",
         "document": {
@@ -613,7 +639,6 @@ async def upload_document(
             "url": new_doc.url
         }
     }
-
 
 @app.get("/documents/{doc_id}/file")
 def get_document_file(doc_id: int, request: Request, db: Session = Depends(get_db)):
@@ -750,3 +775,41 @@ def get_latest_documents(
         "count": len(results),
         "documents": results
     }
+
+@app.get("/notifications/vapid-public-key")
+def get_vapid_public_key():
+    key = os.getenv("VAPID_PUBLIC_KEY")
+    if not key:
+        raise HTTPException(status_code=500, detail="VAPID keys not configured")
+    return {"public_key": key}
+
+class PushSubscriptionPayload(BaseModel):
+    endpoint: str
+    keys: dict
+
+@app.post("/notifications/subscribe")
+def subscribe_push(data: PushSubscriptionPayload, request: Request, db: Session = Depends(get_db)):
+    session_id = request.cookies.get("session_id")
+    session = db.query(SessionRecord).filter(SessionRecord.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=401, detail="Please sign in to enable notifications.")
+    p256dh = data.keys.get("p256dh")
+    auth = data.keys.get("auth")
+
+    existing = db.query(PushSubscription).filter(PushSubscription.endpoint == data.endpoint).first()
+    if existing:
+        existing.user_id = session.user_id
+        existing.college_code = session.college_code
+        existing.p256dh = p256dh
+        existing.auth = auth
+    else:
+        new_sub = PushSubscription(
+            user_id=session.user_id,
+            college_code=session.college_code,
+            endpoint=data.endpoint,
+            p256dh=p256dh,
+            auth=auth
+        )
+        db.add(new_sub)
+    db.commit()
+    return {"message": "Push notification subscription saved successfully"}

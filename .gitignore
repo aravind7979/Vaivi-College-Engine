@@ -15,6 +15,7 @@ dist/
 # Secrets & Local Assets
 .env
 backend/.env
+*.pem
 *.jpg
 *.jpeg
 *.png

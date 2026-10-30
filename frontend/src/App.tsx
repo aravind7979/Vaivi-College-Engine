@@ -115,10 +115,23 @@ interface CustomShortcut {
   url: string
 }
 
+function urlBase64ToUint8Array(base64String: string) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/')
+  const rawData = window.atob(base64)
+  const outputArray = new Uint8Array(rawData.length)
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i)
+  }
+  return outputArray
+}
+
 function App() {
   // ==================== NAVIGATION & AUTH STATE ====================
   const [view, setView] = useState<ViewState>('home')
   const [currentUser, setCurrentUser] = useState<User | null>(null)
+  const [pushSubscribed, setPushSubscribed] = useState<boolean>(false)
+  const [pushLoading, setPushLoading] = useState<boolean>(false)
 
   // Login Form States (Supports both User & Admin login)
   const [loginTab, setLoginTab] = useState<'user' | 'admin'>('user')
@@ -246,9 +259,98 @@ function App() {
     }
   }, [])
 
-  // ==================== WHATSAPP / ANDROID SHARE TARGET LISTENER ====================
+  // Check if push notifications are already enabled on this device
+  useEffect(() => {
+    if ('serviceWorker' in navigator && 'PushManager' in window) {
+      navigator.serviceWorker.ready.then((reg) => {
+        reg.pushManager.getSubscription().then((sub) => {
+          if (sub) setPushSubscribed(true)
+        })
+      }).catch(() => {})
+    }
+  }, [currentUser])
+
+  const togglePushNotification = async () => {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      alert('Push notifications are not supported on this browser.')
+      return
+    }
+
+    if (!currentUser) {
+      alert('Please sign in to your college account to receive push notifications.')
+      setView('login')
+      return
+    }
+
+    try {
+      setPushLoading(true)
+      const permission = await Notification.requestPermission()
+      if (permission !== 'granted') {
+        alert('Notification permission was denied. Please allow notifications in your browser site settings.')
+        return
+      }
+
+      const keyRes = await fetch(`${API_BASE}/notifications/vapid-public-key`)
+      if (!keyRes.ok) throw new Error('Could not fetch server notification keys.')
+      const { public_key } = await keyRes.json()
+
+      const reg = await navigator.serviceWorker.ready
+      let sub = await reg.pushManager.getSubscription()
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(public_key)
+        })
+      }
+
+      const subJson = sub.toJSON()
+      const payload = {
+        endpoint: sub.endpoint,
+        keys: {
+          p256dh: subJson.keys?.p256dh || '',
+          auth: subJson.keys?.auth || ''
+        }
+      }
+
+      const saveRes = await fetch(`${API_BASE}/notifications/subscribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload)
+      })
+
+      if (saveRes.ok) {
+        setPushSubscribed(true)
+        alert(`🔔 Notifications enabled! You will now receive instant alerts whenever new circulars are published for ${currentUser.college_code}.`)
+      } else {
+        const errData = await saveRes.json()
+        throw new Error(errData.detail || 'Failed to save subscription.')
+      }
+    } catch (err: any) {
+      console.error('[Push Subscription Error]', err)
+      alert(err.message || 'Could not enable push notifications.')
+    } finally {
+      setPushLoading(false)
+    }
+  }
+
+  // ==================== WHATSAPP SHARE & PUSH CLICK LISTENER ====================
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
+    const docIdParam = params.get('doc_id')
+    if (docIdParam) {
+      window.history.replaceState({}, document.title, window.location.pathname)
+      fetch(`${API_BASE}/documents/latest?limit=20`, { credentials: 'include' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.documents) {
+            const found = data.documents.find((d: any) => String(d.id) === docIdParam)
+            if (found) setSelectedDoc(found)
+          }
+        })
+        .catch((e) => console.error('[Push doc_id open error]', e))
+    }
+
     if (params.get('shared') === '1') {
       window.history.replaceState({}, document.title, window.location.pathname)
 
@@ -263,16 +365,68 @@ function App() {
             const fileName = rawFileName ? decodeURIComponent(rawFileName) : 'shared_circular.pdf'
             const fileType = cachedResponse.headers.get('x-file-type') || 'application/pdf'
             const shareTitle = cachedResponse.headers.get('x-share-title')
-            const cleanTitle = shareTitle
-              ? decodeURIComponent(shareTitle)
-              : fileName.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ')
+            const shareText = cachedResponse.headers.get('x-share-text')
+            const rawShareTitle = shareTitle ? decodeURIComponent(shareTitle).trim() : ''
+            const rawShareText = shareText ? decodeURIComponent(shareText).trim() : ''
+
+            // Discard WhatsApp auto-generated text like "Document from <user>", "Photo from <user>", etc.
+            const isGenericShareText = (str: string) =>
+              /^(document|photo|image|file|forwarded)\s+from/i.test(str)
+
+            let candidateTitle = ''
+            if (rawShareTitle && !isGenericShareText(rawShareTitle)) {
+              candidateTitle = rawShareTitle
+            } else if (rawShareText && !isGenericShareText(rawShareText)) {
+              candidateTitle = rawShareText
+            }
+
+            let fallbackFileName = fileName.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ')
+            if (/^(whatsapp image|img \d|image \d)/i.test(fallbackFileName.trim())) {
+              fallbackFileName = 'Campus Notice'
+            }
+
+            const cleanTitle = candidateTitle || fallbackFileName
 
             const file = new File([blob], fileName, { type: fileType })
             await cache.delete('/shared-file-data')
 
+            // ================= ROLE & AUTH GUARD =================
+            let activeUser = currentUser
+            if (!activeUser) {
+              try {
+                const meRes = await fetch(API_BASE + '/me', { credentials: 'include' })
+                if (meRes.ok) {
+                  activeUser = await meRes.json()
+                  setCurrentUser(activeUser)
+                }
+              } catch (e) {
+                activeUser = null
+              }
+            }
+
+            if (!activeUser) {
+              alert('Please sign in with your Faculty account to publish circulars.')
+              setView('login')
+              return
+            }
+
+            if (activeUser.role !== 'faculty') {
+              alert('Notice publishing is restricted to verified faculty members.\nStudents can search and view circulars.')
+              return
+            }
+
+            if (activeUser.status !== 'approved') {
+              alert('Your faculty account is pending approval by your college administrator.\nYou can publish once approved.')
+              return
+            }
+            // =====================================================
+
             setPublishType('file')
             setPublishFile(file)
             setPublishTitle(cleanTitle)
+            if (rawShareText && !isGenericShareText(rawShareText) && rawShareText !== cleanTitle) {
+              setPublishDesc(rawShareText)
+            }
 
             if (fileType.startsWith('image/')) {
               setImagePreviewUrl(URL.createObjectURL(file))
@@ -1540,6 +1694,19 @@ function App() {
             <a href="#timetables" className="google-nav-link" onClick={(e) => { e.preventDefault(); fetchLatestCirculars('TIMETABLES') }}>Timetables</a>
             <a href="#academics" className="google-nav-link" onClick={(e) => { e.preventDefault(); fetchLatestCirculars('ACADEMICS') }}>Academics</a>
 
+            {currentUser && (
+              <button
+                type="button"
+                className="google-nav-link"
+                onClick={togglePushNotification}
+                disabled={pushLoading}
+                title={pushSubscribed ? 'Notifications enabled for this device' : 'Enable notifications for college circulars'}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+              >
+                {pushLoading ? '⏳...' : pushSubscribed ? '🔔 Alerts On' : '🔔 Alerts'}
+              </button>
+            )}
+
             {/* Authentication Top Bar Controls */}
             {currentUser ? (
               <div className="user-badge-container">
@@ -1851,7 +2018,19 @@ function App() {
               </div>
 
               {/* Right Auth Controls on Results Header */}
-              <div style={{ marginLeft: 'auto' }}>
+              <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {currentUser && (
+                  <button
+                    type="button"
+                    className="google-nav-link"
+                    onClick={togglePushNotification}
+                    disabled={pushLoading}
+                    title={pushSubscribed ? 'Notifications enabled for this device' : 'Enable notifications for college circulars'}
+                    style={{ background: 'none', border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                  >
+                    {pushLoading ? '⏳...' : pushSubscribed ? '🔔 Alerts On' : '🔔 Alerts'}
+                  </button>
+                )}
                 {currentUser ? (
                   <div className="user-badge-container">
                     <div className="user-badge-pill" title={`Logged in as ${currentUser.email}`}>
