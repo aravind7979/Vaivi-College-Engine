@@ -2196,23 +2196,26 @@ function App() {
 
             {/* Dual-Feed Scope Switcher (My Stream vs Campus-Wide Hub) */}
             <div className="scope-switcher-row">
-              <button
-                type="button"
-                className={`scope-pill ${feedScope === 'my_stream' ? 'active' : ''}`}
-                onClick={() => handleScopeChange('my_stream')}
-              >
-                🎯 My Stream
-                {currentUser?.role === 'student' && currentUser.branch && currentUser.branch !== 'ALL' && currentUser.year && currentUser.year !== 'ALL'
-                  ? ` (${currentUser.year}${currentUser.year === '1' ? 'st' : currentUser.year === '2' ? 'nd' : currentUser.year === '3' ? 'rd' : 'th'} Yr ${currentUser.branch})`
-                  : ''}
-              </button>
-              <button
-                type="button"
-                className={`scope-pill ${feedScope === 'campus_hub' ? 'active' : ''}`}
-                onClick={() => handleScopeChange('campus_hub')}
-              >
-                🌐 Campus-Wide Hub
-              </button>
+              <div className="scope-segmented-control" role="tablist" aria-label="Circular feed scope">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={feedScope === 'my_stream'}
+                  className={`scope-pill ${feedScope === 'my_stream' ? 'active' : ''}`}
+                  onClick={() => handleScopeChange('my_stream')}
+                >
+                  My Stream
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={feedScope === 'campus_hub'}
+                  className={`scope-pill ${feedScope === 'campus_hub' ? 'active' : ''}`}
+                  onClick={() => handleScopeChange('campus_hub')}
+                >
+                  Campus-Wide Hub
+                </button>
+              </div>
             </div>
 
             {/* Category Navigation Tabs */}
