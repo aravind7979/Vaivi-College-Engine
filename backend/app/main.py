@@ -320,18 +320,6 @@ def verify_and_register(user_data: UserRegisterWithOtp, db: Session = Depends(ge
         }
     }
 
-
-@app.get('/users')
-def get_users(db: Session = Depends(get_db)):
-    result=[]
-
-    users = db.query(User).all()
- 
-    return [
-        {"id": u.id, "name": u.name, "email": u.email, "role": u.role}
-        for u in users
-    ]
-
 class LoginRequest(BaseModel):
     college_code: str
     email: str
