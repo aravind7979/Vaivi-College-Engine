@@ -26,6 +26,9 @@ class User(Base):
     password_hash = Column(String(255), nullable=False)
     role = Column(String(20), nullable=False)
     faculty_code = Column(String(50), nullable=True)
+    branch = Column(String(50), default="ALL", nullable=True)
+    year = Column(String(20), default="ALL", nullable=True)
+    section = Column(String(20), default="ALL", nullable=True)
     status = Column(String(20), default="approved")
     created_at = Column(DateTime, default=datetime.utcnow) 
     __table_args__ = (
@@ -54,6 +57,9 @@ class Document(Base):
     file_path = Column(String(500), nullable=True)
     url = Column(String(1000), nullable = True)
     uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    target_branch = Column(String(100), default="ALL", nullable=False)
+    target_year = Column(String(50), default="ALL", nullable=False)
+    target_section = Column(String(50), default="ALL", nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     
 class EmailVerification(Base):

@@ -79,6 +79,22 @@
   flex-wrap: wrap;
 }
 
+.brand-logo-mark {
+  width: 0.78em;
+  height: 0.78em;
+  border-radius: 50%;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
+  transform: translateY(0.03em);
+}
+
+.brand-wordmark {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
 .brand-vaivi {
   color: #2563EB;
   font-weight: 700;
@@ -325,6 +341,10 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.results-logo .brand-wordmark {
+  gap: 5px;
 }
 
 .results-search-wrapper {
@@ -767,8 +787,13 @@
 }
 
 .auth-logo-center .campus-logo {
-  font-size: 26px;
+  font-size: 28px;
   margin-bottom: 8px;
+  gap: 8px;
+}
+
+.auth-logo-center .brand-wordmark {
+  gap: 6px;
 }
 
 .auth-title {
@@ -1460,6 +1485,117 @@
 .pwd-toggle-btn:hover {
   background-color: #e8eaed;
   color: #202124;
+}
+
+/* ==================== 13. AUDIENCE TARGETING & DUAL-FEED STYLES ==================== */
+.student-stream-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.auth-select {
+  width: 100%;
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid #dadce0;
+  border-radius: 4px;
+  font-size: 13px;
+  color: #202124;
+  background-color: #ffffff;
+  box-sizing: border-box;
+}
+
+.auth-select:focus {
+  border-color: #1a73e8;
+  outline: none;
+}
+
+.scope-switcher-row {
+  display: flex;
+  gap: 8px;
+  padding: 6px 24px 0 164px;
+  flex-wrap: wrap;
+}
+
+.scope-pill {
+  border: 1px solid #dadce0;
+  background: #ffffff;
+  color: #5f6368;
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.scope-pill:hover {
+  background: #f8f9fa;
+  color: #202124;
+}
+
+.scope-pill.active {
+  background: #e8f0fe;
+  border-color: #1a73e8;
+  color: #1a73e8;
+  font-weight: 600;
+}
+
+.audience-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.audience-pill.targeted {
+  background: #e8f0fe;
+  color: #1967d2;
+}
+
+.audience-pill.campus {
+  background: #e6f4ea;
+  color: #137333;
+}
+
+.audience-mode-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.audience-mode-btn {
+  flex: 1;
+  min-width: 120px;
+  padding: 8px 10px;
+  border: 1px solid #dadce0;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #3c4043;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.audience-mode-btn.active {
+  background: #e8f0fe;
+  border-color: #1a73e8;
+  color: #1967d2;
+  font-weight: 600;
+}
+
+@media (max-width: 768px) {
+  .scope-switcher-row {
+    padding: 6px 16px 0 16px;
+  }
+
+  .student-stream-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 

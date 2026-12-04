@@ -9,7 +9,12 @@ from .database import engine, Sessionlocal, Base, get_db
 from .security.password import hash_password, verify_password
 from .security.email_service import send_otp_email
 from .security.push_service import send_push_to_user
-from .ingestion.document_processor import extract_text_from_pdfs, tokenize_and_clean, process_college_content
+from .ingestion.document_processor import (
+    extract_text_from_pdfs,
+    tokenize_and_clean,
+    process_college_content,
+    detect_target_audience,
+)
 from .indexing.indexer import global_index
 from .indexing.spellchecker import correct_query
 from sqlalchemy.orm import Session
@@ -196,6 +201,9 @@ def startup_index_existing_documents():
                     "file_type": file_badge,
                     "file_size": file_size_display,
                     "department": doc.college_code,
+                    "target_branch": doc.target_branch or "ALL",
+                    "target_year": doc.target_year or "ALL",
+                    "target_section": doc.target_section or "ALL",
                     "updated_date": doc.created_at.strftime("%b %d, %Y") if doc.created_at else "Recent"
                 }
             )
@@ -244,6 +252,9 @@ class UserRegisterWithOtp(BaseModel):
     password: str
     role: str
     faculty_code: str | None = None
+    branch: str | None = "ALL"
+    year: str | None = "ALL"
+    section: str | None = "ALL"
     otp: str
 
 @app.post("/auth/verify-and-register")
@@ -274,6 +285,10 @@ def verify_and_register(user_data: UserRegisterWithOtp, db: Session = Depends(ge
             raise HTTPException(status_code=400, detail="Faculty ID is required for faculty registration.")
         status = "pending"
 
+    user_branch = (user_data.branch or "ALL").strip().upper()
+    user_year = "ALL" if user_data.role == "faculty" else (user_data.year or "ALL").strip().upper()
+    user_section = "ALL" if user_data.role == "faculty" else (user_data.section or "ALL").strip().upper()
+
     new_user = User(
         name=user_data.name.strip(),
         college_code=college_code,
@@ -281,6 +296,9 @@ def verify_and_register(user_data: UserRegisterWithOtp, db: Session = Depends(ge
         password_hash=hash_password(user_data.password),
         role=user_data.role,
         faculty_code=user_data.faculty_code.strip() if user_data.faculty_code else None,
+        branch=user_branch,
+        year=user_year,
+        section=user_section,
         status=status
     )
     db.add(new_user)
@@ -295,6 +313,9 @@ def verify_and_register(user_data: UserRegisterWithOtp, db: Session = Depends(ge
             "college_code": new_user.college_code,
             "email": new_user.email,
             "role": new_user.role,
+            "branch": new_user.branch or "ALL",
+            "year": new_user.year or "ALL",
+            "section": new_user.section or "ALL",
             "status": new_user.status
         }
     }
@@ -355,6 +376,9 @@ def login(login_data: LoginRequest, response: Response, db: Session = Depends(ge
             "college_code": user.college_code,
             "email": user.email,
             "role": user.role,
+            "branch": user.branch or "ALL",
+            "year": user.year or "ALL",
+            "section": user.section or "ALL",
             "status": user.status
         }
     }
@@ -381,7 +405,10 @@ def get_current_user(request: Request, db: Session = Depends(get_db)):
             "name": f"{session_record.college_code} Admin",
             "email": f"admin@{session_record.college_code.lower()}.ac.in",
             "role": "admin",
-            "college_code": session_record.college_code
+            "college_code": session_record.college_code,
+            "branch": "ALL",
+            "year": "ALL",
+            "section": "ALL"
         }
 
     user = db.query(User).filter(User.id == session_record.user_id).first()
@@ -394,6 +421,9 @@ def get_current_user(request: Request, db: Session = Depends(get_db)):
         "email": user.email,
         "role": user.role,
         "college_code": user.college_code,
+        "branch": user.branch or "ALL",
+        "year": user.year or "ALL",
+        "section": user.section or "ALL",
         "status": user.status
     }
 
@@ -460,7 +490,10 @@ def admin_login(data: AdminLoginRequest, response: Response, db: Session= Depend
             "id": 0,
             "name": f"{college.name} Admin",
             "role": "admin", 
-            "college_code": college.college_code
+            "college_code": college.college_code,
+            "branch": "ALL",
+            "year": "ALL",
+            "section": "ALL"
         }
     }
 
@@ -517,13 +550,68 @@ def reject_faculty(user_id: int, request: Request, db: Session = Depends(get_db)
 
 RAW_DATA_DIR = Path(__file__).resolve().parent/"data"/"raw"
 
-def dispatch_push_notifications(college_code: str, title: str, doc_id: int):
+def is_audience_match(user_val: str | None, doc_target: str | None) -> bool:
+    """Return True if a user's branch/year/section satisfies a document's comma-separated target."""
+    if not doc_target or doc_target.strip().upper() == "ALL":
+        return True
+    if not user_val or user_val.strip().upper() == "ALL":
+        return True
+    allowed = {item.strip().upper() for item in doc_target.split(",") if item.strip()}
+    return user_val.strip().upper() in allowed
+
+def matches_user_filters(
+    meta: dict,
+    user_college: str,
+    norm_target: str,
+    scope: str,
+    current_user: User | None,
+) -> bool:
+    """Check college isolation, category filter, and optional student My-Stream audience match."""
+    if meta.get("college_code") != user_college:
+        return False
+    doc_cats = get_doc_categories(meta)
+    if norm_target != "ALL" and norm_target not in doc_cats:
+        return False
+    if scope == "my_stream" and current_user and current_user.role == "student":
+        return (
+            is_audience_match(current_user.branch, meta.get("target_branch", "ALL"))
+            and is_audience_match(current_user.year, meta.get("target_year", "ALL"))
+            and is_audience_match(current_user.section, meta.get("target_section", "ALL"))
+        )
+    return True
+
+def resolve_audience_field(override_val: str, detected_val: str) -> str:
+    cleaned = (override_val or "AUTO").strip().upper()
+    return detected_val if cleaned == "AUTO" else cleaned
+
+def dispatch_push_notifications(
+    college_code: str,
+    title: str,
+    doc_id: int,
+    target_branch: str = "ALL",
+    target_year: str = "ALL",
+    target_section: str = "ALL",
+):
     db = Sessionlocal()
     try:
-        subscribers = db.query(PushSubscription).filter(PushSubscription.college_code == college_code).all()
+        rows = (
+            db.query(PushSubscription, User)
+            .outerjoin(User, PushSubscription.user_id == User.id)
+            .filter(PushSubscription.college_code == college_code)
+            .all()
+        )
+        audience_parts = []
+        if target_year and target_year != "ALL":
+            audience_parts.append(f"Year {target_year}")
+        if target_branch and target_branch != "ALL":
+            audience_parts.append(target_branch)
+        if target_section and target_section != "ALL":
+            audience_parts.append(f"Sec {target_section}")
+        audience_label = " • ".join(audience_parts) if audience_parts else "Campus-Wide"
+
         payload = {
             "title": f"🔔 New Circular: {title}",
-            "body": f"New notice published for {college_code}. Tap to view details.",
+            "body": f"[{audience_label}] New notice published for {college_code}. Tap to view details.",
             "url": f"/?doc_id={doc_id}",
             "badge": "/favicon.ico",
             "icon": "/pwa-192x192.png",
@@ -531,10 +619,20 @@ def dispatch_push_notifications(college_code: str, title: str, doc_id: int):
             "data": {
                 "url": f"/?doc_id={doc_id}",
                 "doc_id": doc_id,
-                "college_code": college_code
+                "college_code": college_code,
+                "target_branch": target_branch,
+                "target_year": target_year,
+                "target_section": target_section,
             }
         }
-        for sub in subscribers:
+        for sub, user in rows:
+            if user and user.role == "student":
+                if not (
+                    is_audience_match(user.branch, target_branch)
+                    and is_audience_match(user.year, target_year)
+                    and is_audience_match(user.section, target_section)
+                ):
+                    continue
             send_push_to_user(db, sub, payload)
     except Exception as e:
         print(f"Error dispatching push notifications: {e}")
@@ -549,6 +647,9 @@ async def upload_document(
     category: str = Form("Circulars"),
     description: str = Form(""),
     raw_text: str = Form(None),
+    target_branch: str = Form("AUTO"),
+    target_year: str = Form("AUTO"),
+    target_section: str = Form("AUTO"),
     request: Request = None,
     db: Session = Depends(get_db)
 ):
@@ -583,6 +684,11 @@ async def upload_document(
     else:
         raise HTTPException(status_code=400, detail="Please upload a document file or enter text.")
 
+    detected_audience = detect_target_audience(title, extracted_text)
+    final_branch = resolve_audience_field(target_branch, detected_audience["target_branch"])
+    final_year = resolve_audience_field(target_year, detected_audience["target_year"])
+    final_section = resolve_audience_field(target_section, detected_audience["target_section"])
+
     new_doc = Document(
         title=title.strip() if title.strip() else (file.filename if file else "Campus Announcement"),
         college_code=college_code,
@@ -590,7 +696,10 @@ async def upload_document(
         extracted_content=extracted_text,
         file_path=relative_path,
         url=primary_url,
-        uploaded_by=session.user_id
+        uploaded_by=session.user_id,
+        target_branch=final_branch,
+        target_year=final_year,
+        target_section=final_section
     )
 
     db.add(new_doc)
@@ -625,11 +734,22 @@ async def upload_document(
             "file_type": file_badge,
             "file_size": file_size_display,
             "department": new_doc.college_code,
+            "target_branch": final_branch,
+            "target_year": final_year,
+            "target_section": final_section,
             "updated_date": new_doc.created_at.strftime("%b %d, %Y") if new_doc.created_at else "Recent"
         }
     )
 
-    background_tasks.add_task(dispatch_push_notifications, college_code, new_doc.title, new_doc.id)
+    background_tasks.add_task(
+        dispatch_push_notifications,
+        college_code,
+        new_doc.title,
+        new_doc.id,
+        final_branch,
+        final_year,
+        final_section,
+    )
 
     return {
         "message": f"Notice published successfully as {file_badge} for {college_code}!",
@@ -638,7 +758,10 @@ async def upload_document(
             "title": new_doc.title,
             "college_code": new_doc.college_code,
             "file_path": new_doc.file_path,
-            "url": new_doc.url
+            "url": new_doc.url,
+            "target_branch": final_branch,
+            "target_year": final_year,
+            "target_section": final_section
         }
     }
 
@@ -669,6 +792,7 @@ def get_document_file(doc_id: int, request: Request, db: Session = Depends(get_d
 def search_documents(
     q: str = "",
     category: str = Query("ALL", description="Category filter"),
+    scope: str = Query("campus_hub", description="campus_hub or my_stream"),
     request: Request = None,
     db: Session = Depends(get_db)
 ):
@@ -680,40 +804,40 @@ def search_documents(
 
     user_college = session.college_code
     norm_target = normalize_category(category)
+    current_user = (
+        db.query(User).filter(User.id == session.user_id).first()
+        if scope == "my_stream" and session.user_id
+        else None
+    )
 
     query_tokens = tokenize_and_clean(q)
     if not query_tokens:
-        return {"query": q, "category": category, "suggestion": None, "user_college": user_college, "documents": []}
+        return {"query": q, "category": category, "scope": scope, "suggestion": None, "user_college": user_college, "documents": []}
 
     candidate_doc_ids = global_index.search_candidates(query_tokens)
-
-    isolated_doc_ids = []
-    for doc_id in candidate_doc_ids:
-        meta = global_index.doc_metadata.get(doc_id, {})
-        if meta.get("college_code") == user_college:
-            doc_cats = get_doc_categories(meta)
-            if norm_target == "ALL" or norm_target in doc_cats:
-                isolated_doc_ids.append(doc_id)
+    isolated_doc_ids = [
+        doc_id
+        for doc_id in candidate_doc_ids
+        if matches_user_filters(global_index.doc_metadata.get(doc_id, {}), user_college, norm_target, scope, current_user)
+    ]
 
     ranked_documents = global_index.rank_documents(query_tokens, isolated_doc_ids)
 
-    # Spellchecker fallback
     vocabulary = global_index.get_vocabulary()
     suggested_query, corrected_tokens = correct_query(query_tokens, vocabulary)
     if not ranked_documents and suggested_query:
         corrected_candidates = global_index.search_candidates(corrected_tokens)
-        corrected_isolated = []
-        for doc_id in corrected_candidates:
-            meta = global_index.doc_metadata.get(doc_id, {})
-            if meta.get("college_code") == user_college:
-                doc_cats = get_doc_categories(meta)
-                if norm_target == "ALL" or norm_target in doc_cats:
-                    corrected_isolated.append(doc_id)
+        corrected_isolated = [
+            doc_id
+            for doc_id in corrected_candidates
+            if matches_user_filters(global_index.doc_metadata.get(doc_id, {}), user_college, norm_target, scope, current_user)
+        ]
         ranked_documents = global_index.rank_documents(corrected_tokens, corrected_isolated)
 
     return {
         "query": q,
         "category": category,
+        "scope": scope,
         "suggestion": suggested_query,
         "user_college": user_college,
         "documents": ranked_documents
@@ -723,6 +847,7 @@ def search_documents(
 @app.get("/documents/latest")
 def get_latest_documents(
     category: str = Query("ALL", description="Category filter"),
+    scope: str = Query("my_stream", description="my_stream or campus_hub"),
     limit: int = Query(7, ge=1, le=20),
     request: Request = None,
     db: Session = Depends(get_db)
@@ -734,8 +859,12 @@ def get_latest_documents(
 
     user_college = session.college_code
     norm_target = normalize_category(category)
+    current_user = (
+        db.query(User).filter(User.id == session.user_id).first()
+        if scope == "my_stream" and session.user_id
+        else None
+    )
 
-    # Query latest documents strictly for user's college (newest to oldest)
     docs = db.query(Document).filter(
         Document.college_code == user_college
     ).order_by(Document.created_at.desc()).all()
@@ -762,17 +891,20 @@ def get_latest_documents(
                 "file_type": file_badge,
                 "file_size": "Document",
                 "department": doc.college_code,
+                "target_branch": doc.target_branch or "ALL",
+                "target_year": doc.target_year or "ALL",
+                "target_section": doc.target_section or "ALL",
                 "updated_date": doc.created_at.strftime("%b %d, %Y") if doc.created_at else "Recent"
             }
 
-        doc_cats = get_doc_categories(meta)
-        if norm_target == "ALL" or norm_target in doc_cats:
+        if matches_user_filters(meta, user_college, norm_target, scope, current_user):
             results.append(meta)
             if len(results) >= limit:
                 break
 
     return {
         "category": category,
+        "scope": scope,
         "user_college": user_college,
         "count": len(results),
         "documents": results

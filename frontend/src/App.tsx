@@ -30,6 +30,9 @@ export interface User {
   role: string // 'student' | 'faculty' | 'admin'
   college_code: string
   faculty_code?: string
+  branch?: string
+  year?: string
+  section?: string
   status?: string // 'approved' | 'pending' | 'rejected'
 }
 
@@ -62,6 +65,9 @@ export interface DocumentItem {
   content_type?: string // 'pdf' | 'image' | 'text'
   score?: number
   updated_date?: string
+  target_branch?: string
+  target_year?: string
+  target_section?: string
   sub_links?: SubLink[]
   content?: string
 }
@@ -110,6 +116,32 @@ const CANONICAL_TABS = [
   'EVENTS & OPPORTUNITIES'
 ] as const
 
+const BRANCH_OPTIONS = ['CSE', 'CSM', 'AIML', 'CSD', 'ECE', 'EEE', 'MECH', 'CIVIL', 'IT'] as const
+
+const YEAR_OPTIONS = [
+  { value: '1', label: '1st Year' },
+  { value: '2', label: '2nd Year' },
+  { value: '3', label: '3rd Year' },
+  { value: '4', label: '4th Year' }
+] as const
+
+const SECTION_OPTIONS = ['ALL', 'A', 'B', 'C', 'D'] as const
+
+const isTargetedDoc = (doc: DocumentItem): boolean =>
+  Boolean(
+    (doc.target_branch && doc.target_branch !== 'ALL') ||
+    (doc.target_year && doc.target_year !== 'ALL') ||
+    (doc.target_section && doc.target_section !== 'ALL')
+  )
+
+const formatAudienceLabel = (doc: DocumentItem): string => {
+  const parts: string[] = []
+  if (doc.target_year && doc.target_year !== 'ALL') parts.push(`Year ${doc.target_year}`)
+  if (doc.target_branch && doc.target_branch !== 'ALL') parts.push(doc.target_branch)
+  if (doc.target_section && doc.target_section !== 'ALL') parts.push(`Sec ${doc.target_section}`)
+  return parts.length > 0 ? `🎯 ${parts.join(' • ')}` : '🌐 Campus-Wide'
+}
+
 interface CustomShortcut {
   name: string
   url: string
@@ -125,6 +157,13 @@ function urlBase64ToUint8Array(base64String: string) {
   }
   return outputArray
 }
+
+const renderBrandLogo = (className: string, onClick: () => void) => (
+  <div className={className} style={{ cursor: 'pointer' }} onClick={onClick}>
+    <span className="brand-vaivi">Vaivi</span>
+    <span className="brand-engine">College Engine</span>
+  </div>
+)
 
 function App() {
   // ==================== NAVIGATION & AUTH STATE ====================
@@ -152,6 +191,9 @@ function App() {
   const [signupPassword, setSignupPassword] = useState<string>('')
   const [signupRole, setSignupRole] = useState<'student' | 'faculty'>('student')
   const [signupFacultyCode, setSignupFacultyCode] = useState<string>('')
+  const [signupBranch, setSignupBranch] = useState<string>('CSE')
+  const [signupYear, setSignupYear] = useState<string>('1')
+  const [signupSection, setSignupSection] = useState<string>('ALL')
   const [signupError, setSignupError] = useState<string | null>(null)
   const [signupSuccessMsg, setSignupSuccessMsg] = useState<string | null>(null)
   const [signupSubmitting, setSignupSubmitting] = useState<boolean>(false)
@@ -191,6 +233,10 @@ function App() {
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null)
   const [publishStatus, setPublishStatus] = useState<string | null>(null)
   const [publishUploading, setPublishUploading] = useState<boolean>(false)
+  const [publishAudienceMode, setPublishAudienceMode] = useState<'auto' | 'all' | 'custom'>('auto')
+  const [publishTargetBranch, setPublishTargetBranch] = useState<string>('ALL')
+  const [publishTargetYear, setPublishTargetYear] = useState<string>('ALL')
+  const [publishTargetSection, setPublishTargetSection] = useState<string>('ALL')
 
   // ==================== SEARCH & RESULTS STATE ====================
   const [query, setQuery] = useState<string>('')
@@ -199,6 +245,7 @@ function App() {
   const [isInputFocused, setIsInputFocused] = useState<boolean>(false)
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState<number>(-1)
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL')
+  const [feedScope, setFeedScope] = useState<'my_stream' | 'campus_hub'>('my_stream')
   const [isLatestMode, setIsLatestMode] = useState<boolean>(false)
   const [results, setResults] = useState<DocumentItem[]>([])
   const [searchSuggestion, setSearchSuggestion] = useState<string | null>(null)
@@ -772,6 +819,9 @@ function App() {
           password: signupPassword,
           role: signupRole,
           faculty_code: signupRole === 'faculty' ? signupFacultyCode.trim() : null,
+          branch: signupRole === 'student' ? signupBranch : 'ALL',
+          year: signupRole === 'student' ? signupYear : 'ALL',
+          section: signupRole === 'student' ? signupSection : 'ALL',
           otp: otpCode
         })
       })
@@ -793,6 +843,9 @@ function App() {
       setSignupEmail('')
       setSignupPassword('')
       setSignupFacultyCode('')
+      setSignupBranch('CSE')
+      setSignupYear('1')
+      setSignupSection('ALL')
       setSignupOtpDigits(['', '', '', '', '', ''])
       setOtpSent(false)
       setOtpVerified(false)
@@ -902,6 +955,19 @@ function App() {
 
     formData.append('category', publishCategory)
     formData.append('description', publishDesc)
+    if (publishAudienceMode === 'auto') {
+      formData.append('target_branch', 'AUTO')
+      formData.append('target_year', 'AUTO')
+      formData.append('target_section', 'AUTO')
+    } else if (publishAudienceMode === 'all') {
+      formData.append('target_branch', 'ALL')
+      formData.append('target_year', 'ALL')
+      formData.append('target_section', 'ALL')
+    } else {
+      formData.append('target_branch', publishTargetBranch)
+      formData.append('target_year', publishTargetYear)
+      formData.append('target_section', publishTargetSection)
+    }
     if (currentUser?.college_code) {
       formData.append('college_code', currentUser.college_code)
     }
@@ -914,7 +980,9 @@ function App() {
       })
       if (res.ok) {
         const data = await res.json()
-        setPublishStatus(data.message || 'Notice published successfully! Now searchable across campus.')
+        const docMeta = data?.document
+        const audienceNote = docMeta ? ` • Tagged: ${formatAudienceLabel(docMeta)}` : ''
+        setPublishStatus(`${data.message || 'Notice published successfully!'}${audienceNote}`)
         // Refresh live search if query exists
         if (query.trim()) {
           executeSearch(query)
@@ -936,6 +1004,10 @@ function App() {
         setPublishRawText('')
         setImagePreviewUrl(null)
         setPublishType('file')
+        setPublishAudienceMode('auto')
+        setPublishTargetBranch('ALL')
+        setPublishTargetYear('ALL')
+        setPublishTargetSection('ALL')
       }, 2200)
     }
   }
@@ -1021,11 +1093,17 @@ function App() {
   }, [query, recentSearches, isInputFocused])
 
   // ==================== SEARCH EXECUTION ====================
-  const executeSearch = async (searchQuery?: string, categoryFilter: string = selectedCategory) => {
+  const executeSearch = async (
+    searchQuery?: string,
+    categoryFilter: string = selectedCategory,
+    scopeOverride?: 'my_stream' | 'campus_hub'
+  ) => {
     const q = (searchQuery !== undefined ? searchQuery : query).trim()
     if (!q) return
 
+    const effectiveScope = scopeOverride ?? 'campus_hub'
     setIsLatestMode(false)
+    setFeedScope(effectiveScope)
     setQuery(q)
     setSelectedCategory(categoryFilter)
     setIsInputFocused(false)
@@ -1049,9 +1127,12 @@ function App() {
     const startTime = performance.now()
 
     try {
-      const res = await fetch(`${API_BASE}/search?q=${encodeURIComponent(q)}&category=${encodeURIComponent(categoryFilter)}`, {
-        credentials: 'include'
-      })
+      const res = await fetch(
+        `${API_BASE}/search?q=${encodeURIComponent(q)}&category=${encodeURIComponent(categoryFilter)}&scope=${encodeURIComponent(effectiveScope)}`,
+        {
+          credentials: 'include'
+        }
+      )
       if (res.ok) {
         const data: SearchResponse = await res.json()
         if (data && Array.isArray(data.documents)) {
@@ -1081,8 +1162,12 @@ function App() {
   }
 
   // ==================== LATEST CIRCULARS FEED ====================
-  const fetchLatestCirculars = async (categoryFilter: string = 'ALL') => {
+  const fetchLatestCirculars = async (
+    categoryFilter: string = 'ALL',
+    scopeOverride: 'my_stream' | 'campus_hub' = 'my_stream'
+  ) => {
     setSelectedCategory(categoryFilter)
+    setFeedScope(scopeOverride)
     setIsLatestMode(true)
     setShowSuggestions(false)
     setActiveSuggestionIndex(-1)
@@ -1092,9 +1177,12 @@ function App() {
     const startTime = performance.now()
 
     try {
-      const res = await fetch(`${API_BASE}/documents/latest?category=${encodeURIComponent(categoryFilter)}&limit=7`, {
-        credentials: 'include'
-      })
+      const res = await fetch(
+        `${API_BASE}/documents/latest?category=${encodeURIComponent(categoryFilter)}&scope=${encodeURIComponent(scopeOverride)}&limit=7`,
+        {
+          credentials: 'include'
+        }
+      )
       if (res.ok) {
         const data = await res.json()
         if (data && Array.isArray(data.documents)) {
@@ -1151,9 +1239,18 @@ function App() {
   const handleTabChange = (cat: string) => {
     setSelectedCategory(cat)
     if (isLatestMode) {
-      fetchLatestCirculars(cat)
+      fetchLatestCirculars(cat, feedScope)
     } else {
-      executeSearch(query, cat)
+      executeSearch(query, cat, feedScope)
+    }
+  }
+
+  const handleScopeChange = (nextScope: 'my_stream' | 'campus_hub') => {
+    setFeedScope(nextScope)
+    if (isLatestMode) {
+      fetchLatestCirculars(selectedCategory, nextScope)
+    } else {
+      executeSearch(query, selectedCategory, nextScope)
     }
   }
 
@@ -1186,10 +1283,7 @@ function App() {
         <div className="auth-page fade-in">
           <div className="auth-card">
             <div className="auth-logo-center">
-              <div className="campus-logo" style={{ cursor: 'pointer' }} onClick={resetToHome}>
-                <span className="brand-vaivi">Vaivi</span>
-                <span className="brand-engine">College Engine</span>
-              </div>
+              {renderBrandLogo('campus-logo', resetToHome)}
             </div>
 
             <h2 className="auth-title">Sign in</h2>
@@ -1334,10 +1428,7 @@ function App() {
         <div className="auth-page fade-in">
           <div className="auth-card">
             <div className="auth-logo-center">
-              <div className="campus-logo" style={{ cursor: 'pointer' }} onClick={resetToHome}>
-                <span className="brand-vaivi">Vaivi</span>
-                <span className="brand-engine">College Engine</span>
-              </div>
+              {renderBrandLogo('campus-logo', resetToHome)}
             </div>
 
             <h2 className="auth-title">Create your Campus Account</h2>
@@ -1512,6 +1603,53 @@ function App() {
                   </div>
                 </div>
               </div>
+
+              {/* Dynamic Student Academic Profile (Branch / Year / Section) */}
+              {signupRole === 'student' && (
+                <div className="auth-field fade-in" style={{ background: '#f8fafd', padding: '12px', borderRadius: '6px', border: '1px solid #d2e3fc' }}>
+                  <label style={{ color: '#1a73e8', fontWeight: 600, marginBottom: '8px' }}>
+                    Academic Stream (Personalizes Your Feed & Alerts)
+                  </label>
+                  <div className="student-stream-grid">
+                    <div>
+                      <small style={{ color: '#5f6368', fontSize: '11px', display: 'block', marginBottom: '4px' }}>Branch</small>
+                      <select
+                        className="auth-select"
+                        value={signupBranch}
+                        onChange={(e) => setSignupBranch(e.target.value)}
+                      >
+                        {BRANCH_OPTIONS.map((b) => (
+                          <option key={b} value={b}>{b}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <small style={{ color: '#5f6368', fontSize: '11px', display: 'block', marginBottom: '4px' }}>Year</small>
+                      <select
+                        className="auth-select"
+                        value={signupYear}
+                        onChange={(e) => setSignupYear(e.target.value)}
+                      >
+                        {YEAR_OPTIONS.map((y) => (
+                          <option key={y.value} value={y.value}>{y.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <small style={{ color: '#5f6368', fontSize: '11px', display: 'block', marginBottom: '4px' }}>Section (Opt.)</small>
+                      <select
+                        className="auth-select"
+                        value={signupSection}
+                        onChange={(e) => setSignupSection(e.target.value)}
+                      >
+                        {SECTION_OPTIONS.map((sec) => (
+                          <option key={sec} value={sec}>{sec === 'ALL' ? 'Any / None' : `Sec ${sec}`}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Dynamic Faculty Code Tab (Only shows when role is Faculty) */}
               {signupRole === 'faculty' && (
@@ -1722,7 +1860,15 @@ function App() {
                 ) : (
                   <div className="user-badge-pill" title={`Logged in as ${currentUser.email} (${currentUser.college_code})`}>
                     <div className="google-avatar">{currentUser.name.charAt(0).toUpperCase()}</div>
-                    <span>{currentUser.name} ({currentUser.role === 'faculty' ? 'Faculty' : 'Student'})</span>
+                    <span>
+                      {currentUser.name} (
+                      {currentUser.role === 'faculty'
+                        ? 'Faculty'
+                        : currentUser.branch && currentUser.branch !== 'ALL' && currentUser.year && currentUser.year !== 'ALL'
+                        ? `Yr ${currentUser.year} ${currentUser.branch}`
+                        : 'Student'}
+                      )
+                    </span>
                   </div>
                 )}
                 <button type="button" className="user-signout-btn" onClick={handleLogout}>
@@ -1743,10 +1889,7 @@ function App() {
           {/* Centered CampusIQ Search Hero */}
           <main className="home-container">
             {/* Vaivi College Engine Logo */}
-            <div className="campus-logo" onClick={resetToHome} style={{ cursor: 'pointer' }}>
-              <span className="brand-vaivi">Vaivi</span>
-              <span className="brand-engine">College Engine</span>
-            </div>
+            {renderBrandLogo('campus-logo', resetToHome)}
             <div className="campus-badge">
               {currentUser?.college_code ? `${currentUser.college_code} Knowledge & Document Retrieval Engine` : 'Knowledge & Document Retrieval Engine'}
             </div>
@@ -1944,10 +2087,7 @@ function App() {
           <header className="results-header">
             <div className="results-top-row">
               {/* Logo */}
-              <div className="results-logo" onClick={resetToHome}>
-                <span className="brand-vaivi">Vaivi</span>
-                <span className="brand-engine">College Engine</span>
-              </div>
+              {renderBrandLogo('results-logo', resetToHome)}
 
               {/* Top Search Bar */}
               <div className="results-search-wrapper" ref={searchBoxRef}>
@@ -2035,7 +2175,12 @@ function App() {
                   <div className="user-badge-container">
                     <div className="user-badge-pill" title={`Logged in as ${currentUser.email}`}>
                       <div className="google-avatar">{currentUser.name.charAt(0).toUpperCase()}</div>
-                      <span>{currentUser.name}</span>
+                      <span>
+                        {currentUser.name}
+                        {currentUser.role === 'student' && currentUser.branch && currentUser.branch !== 'ALL' && currentUser.year && currentUser.year !== 'ALL'
+                          ? ` • Yr ${currentUser.year} ${currentUser.branch}`
+                          : ''}
+                      </span>
                     </div>
                     <button type="button" className="user-signout-btn" onClick={handleLogout}>
                       Sign out
@@ -2047,6 +2192,27 @@ function App() {
                   </button>
                 )}
               </div>
+            </div>
+
+            {/* Dual-Feed Scope Switcher (My Stream vs Campus-Wide Hub) */}
+            <div className="scope-switcher-row">
+              <button
+                type="button"
+                className={`scope-pill ${feedScope === 'my_stream' ? 'active' : ''}`}
+                onClick={() => handleScopeChange('my_stream')}
+              >
+                🎯 My Stream
+                {currentUser?.role === 'student' && currentUser.branch && currentUser.branch !== 'ALL' && currentUser.year && currentUser.year !== 'ALL'
+                  ? ` (${currentUser.year}${currentUser.year === '1' ? 'st' : currentUser.year === '2' ? 'nd' : currentUser.year === '3' ? 'rd' : 'th'} Yr ${currentUser.branch})`
+                  : ''}
+              </button>
+              <button
+                type="button"
+                className={`scope-pill ${feedScope === 'campus_hub' ? 'active' : ''}`}
+                onClick={() => handleScopeChange('campus_hub')}
+              >
+                🌐 Campus-Wide Hub
+              </button>
             </div>
 
             {/* Category Navigation Tabs */}
@@ -2068,8 +2234,8 @@ function App() {
             <div className="results-stats-row">
               <span>
                 {isLatestMode
-                  ? `Latest ${selectedCategory === 'ALL' ? 'campus circulars' : selectedCategory.toLowerCase()} (${results.length} recent notices)`
-                  : `About ${results.length} results (${searchTime} seconds)`
+                  ? `${feedScope === 'my_stream' ? 'My Stream' : 'Campus-Wide Hub'} • ${selectedCategory === 'ALL' ? 'recent circulars' : selectedCategory.toLowerCase()} (${results.length} notices)`
+                  : `${feedScope === 'my_stream' ? 'My Stream • ' : ''}About ${results.length} results (${searchTime} seconds)`
                 }
               </span>
 
@@ -2180,6 +2346,9 @@ function App() {
 
                     <div className="result-meta-row">
                       <span className={badgeClass}>{badgeLabel}</span>
+                      <span className={`audience-pill ${isTargetedDoc(doc) ? 'targeted' : 'campus'}`}>
+                        {formatAudienceLabel(doc)}
+                      </span>
                       <span>{fileSize}</span>
                       <span>• {doc.updated_date || 'Recent'}</span>
                       <span>• Dept: {dept}</span>
@@ -2411,6 +2580,91 @@ function App() {
                   </div>
                 )}
 
+                {/* Zero-Friction Target Audience Selector */}
+                <div className="auth-field" style={{ background: '#f8fafd', padding: '12px', borderRadius: '6px', border: '1px solid #d2e3fc' }}>
+                  <label style={{ color: '#1a73e8', fontWeight: 600, marginBottom: '8px' }}>
+                    Target Audience
+                  </label>
+                  <div className="audience-mode-pills">
+                    <button
+                      type="button"
+                      className={`audience-mode-btn ${publishAudienceMode === 'auto' ? 'active' : ''}`}
+                      onClick={() => setPublishAudienceMode('auto')}
+                    >
+                      ✨ Auto-Detect (Zero Friction)
+                    </button>
+                    <button
+                      type="button"
+                      className={`audience-mode-btn ${publishAudienceMode === 'all' ? 'active' : ''}`}
+                      onClick={() => setPublishAudienceMode('all')}
+                    >
+                      🌐 Campus-Wide (All)
+                    </button>
+                    <button
+                      type="button"
+                      className={`audience-mode-btn ${publishAudienceMode === 'custom' ? 'active' : ''}`}
+                      onClick={() => setPublishAudienceMode('custom')}
+                    >
+                      🎯 Specific Group
+                    </button>
+                  </div>
+
+                  {publishAudienceMode === 'auto' && (
+                    <small style={{ color: '#5f6368', fontSize: '11px', display: 'block', marginTop: '6px' }}>
+                      Engine automatically reads Year, Branch & Section from your circular text/title.
+                    </small>
+                  )}
+
+                  {publishAudienceMode === 'all' && (
+                    <small style={{ color: '#137333', fontSize: '11px', display: 'block', marginTop: '6px' }}>
+                      Notice will appear in every student's My Stream and trigger campus-wide push alerts.
+                    </small>
+                  )}
+
+                  {publishAudienceMode === 'custom' && (
+                    <div className="student-stream-grid" style={{ marginTop: '10px' }}>
+                      <div>
+                        <small style={{ color: '#5f6368', fontSize: '11px', display: 'block', marginBottom: '4px' }}>Branch</small>
+                        <select
+                          className="auth-select"
+                          value={publishTargetBranch}
+                          onChange={(e) => setPublishTargetBranch(e.target.value)}
+                        >
+                          <option value="ALL">All Branches</option>
+                          {BRANCH_OPTIONS.map((b) => (
+                            <option key={b} value={b}>{b}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <small style={{ color: '#5f6368', fontSize: '11px', display: 'block', marginBottom: '4px' }}>Year</small>
+                        <select
+                          className="auth-select"
+                          value={publishTargetYear}
+                          onChange={(e) => setPublishTargetYear(e.target.value)}
+                        >
+                          <option value="ALL">All Years</option>
+                          {YEAR_OPTIONS.map((y) => (
+                            <option key={y.value} value={y.value}>{y.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <small style={{ color: '#5f6368', fontSize: '11px', display: 'block', marginBottom: '4px' }}>Section</small>
+                        <select
+                          className="auth-select"
+                          value={publishTargetSection}
+                          onChange={(e) => setPublishTargetSection(e.target.value)}
+                        >
+                          {SECTION_OPTIONS.map((sec) => (
+                            <option key={sec} value={sec}>{sec === 'ALL' ? 'All Sections' : `Sec ${sec}`}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div className="auth-field">
                   <label>Description / Additional Notes (Optional)</label>
                   <textarea
@@ -2526,6 +2780,9 @@ function App() {
                 <div>
                   <span className={selBadgeClass} style={{ marginRight: '8px' }}>
                     {selBadgeLabel}
+                  </span>
+                  <span className={`audience-pill ${isTargetedDoc(selectedDoc) ? 'targeted' : 'campus'}`} style={{ marginRight: '8px' }}>
+                    {formatAudienceLabel(selectedDoc)}
                   </span>
                   <span style={{ fontSize: '13px', color: '#70757a' }}>
                     {selectedDoc.category || 'Circular'} • {selectedDoc.department || selectedDoc.college_code || 'Campus'}

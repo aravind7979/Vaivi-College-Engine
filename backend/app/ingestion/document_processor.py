@@ -168,6 +168,58 @@ def classify_url(url: str) -> tuple[str, str]:
 
     return 'web_link', 'Web Link'
 
+YEAR_PATTERNS = {
+    "1": [r'\b1st\s*year\b', r'\bfirst\s*year\b', r'\bI\s+year\b', r'\bI-[I12]\b', r'\b1st\s*b\.?tech\b', r'\bI\s+b\.?tech\b'],
+    "2": [r'\b2nd\s*year\b', r'\bsecond\s*year\b', r'\bII\s+year\b', r'\bII-[I12]\b', r'\b2nd\s*b\.?tech\b', r'\bII\s+b\.?tech\b'],
+    "3": [r'\b3rd\s*year\b', r'\bthird\s*year\b', r'\bIII\s+year\b', r'\bIII-[I12]\b', r'\b3rd\s*b\.?tech\b', r'\bIII\s+b\.?tech\b'],
+    "4": [r'\b4th\s*year\b', r'\bfourth\s*year\b', r'\bfinal\s*year\b', r'\bIV\s+year\b', r'\bIV-[I12]\b', r'\b4th\s*b\.?tech\b', r'\bIV\s+b\.?tech\b'],
+}
+
+BRANCH_PATTERNS = {
+    "CSE":   [r'\bCSE\b', r'\bcomputer\s+science(?:\s+and\s+engineering)?\b'],
+    "AIML": [r'\bAIML\b', r'\bAI\s*&?\s*ML\b', r'\bartificial\s+intelligence\s+and\s+machine\s+learning\b'],
+    "CSM":   [r'\bCSM\b', r'\bCSE\s*[\(\-]?\s*AI\s*&?\s*ML\b', r'\bAI\s*&\s*ML\b'],
+    "CSD":   [r'\bCSD\b', r'\bCSE\s*[\(\-]?\s*DS\b', r'\bdata\s+science\b'],
+    "ECE":   [r'\bECE\b', r'\belectronics\s+and\s+communication\b'],
+    "EEE":   [r'\bEEE\b', r'\belectrical\s+and\s+electronics\b'],
+    "MECH":  [r'\bMECH\b', r'\bmechanical(?:\s+engineering)?\b'],
+    "CIVIL": [r'\bCIVIL\b', r'\bcivil\s+engineering\b'],
+    "IT":    [r'(?-i:\bIT\b)', r'\binformation\s+technology\b'],  # (?-i:...) forces case-sensitive "IT"
+}
+
+def detect_target_audience(title: str, text: str) -> dict[str, str]:
+    combined = f"{title or ''}\n{text or ''}"
+
+    all_years_override = bool(re.search(r'\ball\s+(?:years|b\.?tech\s+years|students)\b', combined, re.IGNORECASE))
+    all_branches_override = bool(re.search(r'\ball\s+(?:branches|departments|depts|students)\b', combined, re.IGNORECASE))
+
+    matched_years = []
+    if not all_years_override:
+        for year_code, patterns in YEAR_PATTERNS.items():
+            if any(re.search(p, combined, re.IGNORECASE) for p in patterns):
+                matched_years.append(year_code)
+    target_year = "ALL" if (not matched_years or len(matched_years) == 4) else ",".join(sorted(matched_years))
+
+    matched_branches = []
+    if not all_branches_override:
+        for branch_code, patterns in BRANCH_PATTERNS.items():
+            if any(re.search(p, combined, re.IGNORECASE) for p in patterns):
+                matched_branches.append(branch_code)
+    target_branch = "ALL" if not matched_branches else ",".join(sorted(matched_branches))
+
+    sec_matches = set()
+    for m in re.findall(r'\b(?:section|sec)[\s\-:]*([A-D])\b', combined, re.IGNORECASE):
+        sec_matches.add(m.upper())
+    for m in re.findall(r'\b([A-D])\s*section\b', combined, re.IGNORECASE):
+        sec_matches.add(m.upper())
+    target_section = "ALL" if not sec_matches else ",".join(sorted(sec_matches))
+
+    return {
+        "target_year": target_year,
+        "target_branch": target_branch,
+        "target_section": target_section,
+    }
+
 def fetch_url_title(url: str, timeout: float = 2.0) -> str:
     try:
         req = urllib.request.Request(url, headers = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
