@@ -2,11 +2,19 @@
 > **A High-Performance, Multi-Tenant College Document Retrieval & Targeted Notification Engine with an In-Memory Inverted Index, OCR Ingestion, and Zero-Friction Audience Routing.**
 
 [![Live Demo](https://img.shields.io/badge/Live_App-vaivi--college--engine.vercel.app-2ea44f?style=for-the-badge&logo=vercel)](https://vaivi-college-engine.vercel.app)
+[![Video Demo](https://img.shields.io/badge/Watch_Demo-YouTube-FF0000?style=for-the-badge&logo=youtube)](https://youtu.be/Czfq-G4_CGI?si=OCvAicOUbNXNrASV)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI_0.141-009688?style=for-the-badge&logo=fastapi)](https://fastapi.tiangolo.com)
 [![React 19](https://img.shields.io/badge/Frontend-React_19_+_TypeScript-61DAFB?style=for-the-badge&logo=react)](https://react.dev)
 [![Selenium](https://img.shields.io/badge/E2E_Tests-Selenium_+_Pytest-43B02A?style=for-the-badge&logo=selenium)](https://www.selenium.dev)
 [![AWS EC2](https://img.shields.io/badge/Cloud-AWS_EC2_Ubuntu-FF9900?style=for-the-badge&logo=amazon-aws)](https://aws.amazon.com/ec2/)
 [![PWA](https://img.shields.io/badge/Mobile-Progressive_Web_App-5A0FC8?style=for-the-badge&logo=pwa)](https://web.dev/progressive-web-apps/)
+
+---
+
+## 🎥 Live Video Demo
+Because the live platform uses college-verified multi-tenant accounts, watch the full end-to-end walkthrough (Student Login, **My Stream** vs **Campus-Wide Hub**, Custom IR Search + Typo Correction, PDF/OCR Document Viewing, and Faculty Auto-Audience Upload):
+
+👉 **[Watch Full End-to-End Demo on YouTube](https://youtu.be/Czfq-G4_CGI?si=OCvAicOUbNXNrASV)**
 
 ---
 
