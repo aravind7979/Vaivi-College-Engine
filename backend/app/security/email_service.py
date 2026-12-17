@@ -1,5 +1,6 @@
 import os
 import smtplib
+import httpx
 
 from pathlib import Path
 from email.mime.text import MIMEText
@@ -12,12 +13,10 @@ load_dotenv(dotenv_path=env_path)
 
 GMAIL_USER = os.getenv("GMAIL_USER")
 GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD")
+RESEND_API_KEY = os.getenv("RESEND_API_KEY")
+EMAIL_FROM = os.getenv("EMAIL_FROM", "Vaivi College Engine <noreply@mail.vaivitechnologies.app>")
 
 def send_otp_email(to_email: str, otp_code: str, college_code: str) -> bool:
-    if not GMAIL_USER or not GMAIL_APP_PASSWORD:
-        print("[Email Service] ERROR: GMAIL_USER or GMAIL_APP_PASSWORD is not set in .env")
-        return False
-
     subject = f"{otp_code} is your Vaivi College Engine verification code"
     sender_name = "Vaivi College Engine"
     from_header = f"{sender_name} <{GMAIL_USER}>"
@@ -77,6 +76,36 @@ def send_otp_email(to_email: str, otp_code: str, college_code: str) -> bool:
     </body>
     </html>
     """
+
+    if RESEND_API_KEY:
+      try:
+        response = httpx.post(
+          "https://api.resend.com/emails",
+          headers={
+            "Authorization": f"Bearer {RESEND_API_KEY}",
+            "Content-Type": "application/json",
+          },
+          json={
+            "from": EMAIL_FROM,
+            "to": [to_email],
+            "subject": subject,
+            "html": html_content,
+            "text": plain_text,
+          },
+          timeout=10.0
+        )
+        if response.status_code in (200, 201):
+          print(f"[Email Service] Successfully sent OTP via Resend to {to_email}")
+          return True
+        print(f"[Email Service] Resend error {response.status_code}: {response.text}")
+        return False
+      except Exception as e:
+        print(f"[Email Service] Resend exception sending to {to_email}: {e}")
+        return False
+
+    if not GMAIL_USER or not GMAIL_APP_PASSWORD:
+        print("[Email Service] ERROR: Neither RESEND_API_KEY nor Gmail credentials are set in .env")
+        return False
 
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject

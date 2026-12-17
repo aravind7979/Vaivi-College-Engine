@@ -32,8 +32,13 @@ is_prod = os.getenv("ENVIRONMENT", "development") == "production"
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_origin_regex=r"https://.*\.vercel\.app",
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "https://collegeengine.vaivitechnologies.app",
+        "https://vaivitechnologies.app",
+    ],
+    allow_origin_regex=r"https://.*\.(vercel|vaivitechnologies)\.app",
     allow_headers=["*"],
     allow_methods=["*"],
     allow_credentials=True,
@@ -422,7 +427,11 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
         db.query(SessionRecord).filter(SessionRecord.id == session_id).delete()
         db.commit()
 
-    response.delete_cookie(key="session_id")
+    response.delete_cookie(
+        key="session_id",
+        samesite="none" if is_prod else "lax",
+        secure=True if is_prod else False,
+    )
     return{
         "message": "Logged out successfully"
     }
