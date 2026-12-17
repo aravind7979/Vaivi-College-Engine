@@ -40,6 +40,13 @@ def send_otp_email(to_email: str, otp_code: str, college_code: str) -> bool:
         
         <!-- Header -->
         <div style="background: linear-gradient(135deg, #1a73e8 0%, #0d47a1 100%); padding: 28px 24px; text-align: center;">
+          <img
+            src="https://collegeengine.vaivitechnologies.app/pwa-192x192.png"
+            alt="Vaivi College Engine"
+            width="54"
+            height="54"
+            style="display: block; margin: 0 auto 12px; width: 54px; height: 54px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.35); background-color: #000000;"
+          />
           <h1 style="margin: 0; color: #ffffff; font-size: 22px; font-weight: 700; letter-spacing: -0.5px;">
             Vaivi College Engine
           </h1>
@@ -70,7 +77,7 @@ def send_otp_email(to_email: str, otp_code: str, college_code: str) -> bool:
         </div>
         <!-- Footer -->
         <div style="background: #f8fafc; padding: 16px 24px; border-top: 1px solid #e2e8f0; text-align: center; font-size: 12px; color: #94a3b8;">
-          © Vaivi College Engine • Powered by Vaivi Technologies
+          © Vaivi College Engine • Powered by <a href="https://collegeengine.vaivitechnologies.app" style="color: #64748b; text-decoration: none;">Vaivi Technologies</a>
         </div>
       </div>
     </body>

@@ -1,7 +1,7 @@
 # 🎓 Vaivi College Engine (CampusIQ)
 > **A High-Performance, Multi-Tenant College Document Retrieval & Targeted Notification Engine with an In-Memory Inverted Index, OCR Ingestion, and Zero-Friction Audience Routing.**
 
-[![Live Demo](https://img.shields.io/badge/Live_App-vaivi--college--engine.vercel.app-2ea44f?style=for-the-badge&logo=vercel)](https://vaivi-college-engine.vercel.app)
+[![Live Demo](https://img.shields.io/badge/Live_App-collegeengine.vaivitechnologies.app-2ea44f?style=for-the-badge&logo=vercel)](https://collegeengine.vaivitechnologies.app)
 [![Video Demo](https://img.shields.io/badge/Watch_Demo-YouTube-FF0000?style=for-the-badge&logo=youtube)](https://youtu.be/Czfq-G4_CGI?si=OCvAicOUbNXNrASV)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI_0.141-009688?style=for-the-badge&logo=fastapi)](https://fastapi.tiangolo.com)
 [![React 19](https://img.shields.io/badge/Frontend-React_19_+_TypeScript-61DAFB?style=for-the-badge&logo=react)](https://react.dev)
@@ -237,7 +237,7 @@ backend\venv\Scripts\python.exe -m pytest backend/tests/test_main.py -v
 backend\venv\Scripts\python.exe -m pytest backend/tests/e2e -v
 
 # Or run Selenium E2E directly against the live production deployment:
-$env:E2E_BASE_URL="https://vaivi-college-engine.vercel.app"
+$env:E2E_BASE_URL="https://collegeengine.vaivitechnologies.app"
 backend\venv\Scripts\python.exe -m pytest backend/tests/e2e -v
 ```
 
